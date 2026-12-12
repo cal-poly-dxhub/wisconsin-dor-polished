@@ -593,7 +593,7 @@ the log — it is probably being throttled, which is slow but not fatal.)
 
 **Cost:** Fargate pennies. Neptune at 128 for the load window + the two resizes ≈ 1–1.5
 hours ≈ **$4–6**. (If the load is heavily throttled it can run much longer — the
-September 2026 load took 14.5 hours ≈ $56 of Neptune; see `docs/handoff-plan.md` §4.)
+September 2026 load took 14.5 hours ≈ $56 of Neptune.)
 
 **Impact on users:** during Phase 5 (chunks) and Phase 8 (vectors) the chatbot may
 briefly find fewer passages than usual. Expect ~15 minutes of slightly weaker answers.
@@ -1335,4 +1335,4 @@ done
 | FAQ sync | 5 min | 15 min | < $1 |
 | TID worksheets | 10 min | 10 min | $0 |
 | Flowchart re-verify | 2–4 h | 2–4 h | $0 |
-| **Total** | **~1 day** | **2–3 days elapsed** | **≈ $15–100** (see `docs/handoff-plan.md` §4) |
+| **Total** | **~1 day** | **2–3 days elapsed** | **≈ $15–100** |

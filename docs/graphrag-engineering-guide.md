@@ -1048,5 +1048,5 @@ _When you change a subsystem, update its section here. Companion docs:
 [fargate-ingestion](fargate-ingestion.md) (running the pipeline),
 [annual-refresh-runbook](annual-refresh-runbook.md) (the yearly data refresh),
 [testing](testing.md) (what to run and update),
-[handoff-plan](handoff-plan.md) (moving to DOR's account),
+[deploy](deploy.md) (deploying to a new account),
 [`infra/README.md`](../infra/README.md) (stacks and the graph pin)._

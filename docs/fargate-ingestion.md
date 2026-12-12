@@ -207,8 +207,7 @@ Defined in `infra/stacks/ingestion-stack.ts` (`FargateTaskDefinition`):
 
 ~$0.12/hour when running; Fargate is about $2 per full refresh. The September 2026 load
 alone took about 14.5 h, and Neptune at 128 m-NCU for that window ($3.84/h, ≈ $56)
-dominates the refresh bill — see [handoff-plan](handoff-plan.md) §4 for the full
-≈ $60–100 per-refresh breakdown. The VPC and cluster cost nothing when no tasks are
+dominates the refresh bill; a full refresh costs about $60–100 in all. The VPC and cluster cost nothing when no tasks are
 running.
 
 ## Infrastructure (CDK)
