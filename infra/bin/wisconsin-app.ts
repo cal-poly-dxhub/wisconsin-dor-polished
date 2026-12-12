@@ -3,8 +3,9 @@ import * as cdk from 'aws-cdk-lib';
 import { WisconsinBotStack } from '../stacks/stack';
 
 const app = new cdk.App();
-// The production stack; `-c stackName=...` deploys a separate copy.
-const stackName = app.node.tryGetContext('stackName') || 'WisconsinBotGraphRAG';
+// The production stack; `-c stackName=...` or STACK_NAME deploys a separate copy.
+const stackName =
+  app.node.tryGetContext('stackName') || process.env.STACK_NAME || 'WisconsinBotGraphRAG';
 
 new WisconsinBotStack(app, stackName, {
   /* If you don't specify 'env', this stack will be environment-agnostic.

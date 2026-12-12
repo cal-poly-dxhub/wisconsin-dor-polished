@@ -7,16 +7,17 @@ FAQ that scores at or above FAQ_SCORE_THRESHOLD (0.70) is shown as a source
 card. So common questions are best served by keeping the SharePoint content in
 the KB, split into single-Q/A files matching the existing bucket format.
 
+Reads the FAQ bucket and FAQ URL table from the deployed stack's outputs
+(STACK_NAME, default WisconsinBotGraphRAG; AWS_REGION, default us-east-1),
+uploads only questions the bucket does not already have, records each
+question's source page in the FAQ URL table, then re-indexes the knowledge base.
+
 Usage:
-    # Dry-run: print what would be generated, no network writes
-    python tools/ingestion/ops/extract_faq_qa_pairs.py --dry-run
+    # Preview what would be added
+    uv run python tools/ingestion/ops/extract_faq_qa_pairs.py --dry-run
 
-    # Full upload (us-west-2 is canonical; sync_faq_bucket.sh copies east)
-    python tools/ingestion/ops/extract_faq_qa_pairs.py \\
-        --bucket wis-faq-bucket --region us-west-2 --start-id 457
-
-    # After uploading, run sync + Bedrock ingestion
-    ./tools/ingestion/scripts/sync_faq_bucket.sh
+    # Add new FAQs and re-index
+    uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
 """
 
 from __future__ import annotations
@@ -36,6 +37,12 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 # Ensure the repo root is importable when run directly, regardless of CWD.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tools.ingestion.lib.faq_url_map import normalize_question  # noqa: E402
+from tools.stack_setup import (  # noqa: E402
+    open_faq_url_table,
+    region,
+    require_outputs,
+    sync_faq_knowledge_base,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -230,66 +237,39 @@ def iter_qa_records(urls: Iterable[str], sleep_seconds: float) -> list[tuple[str
     return records
 
 
-def fetch_existing_slugs(bucket: str, region: str, profile: str | None) -> set[str]:
-    """Return the set of filename slugs already in the FAQ bucket."""
-    session = boto3.Session(profile_name=profile) if profile else boto3.Session()
-    client = session.client("s3", region_name=region)
+def scan_faq_bucket(bucket: str) -> tuple[set[str], int]:
+    """Return the filename slugs already in the FAQ bucket and the highest file number."""
+    client = boto3.client("s3", region_name=region())
     paginator = client.get_paginator("list_objects_v2")
     slugs: set[str] = set()
+    max_id = 0
     for page in paginator.paginate(Bucket=bucket):
         for obj in page.get("Contents", []):
-            key = obj["Key"]
-            name = Path(key).stem  # e.g. qa_457_How_to_file_objection
+            name = Path(obj["Key"]).stem  # e.g. qa_457_How_to_file_objection
             # Strip the leading `qa_N_` or `faq_N_` prefix to compare slug portion
-            m = re.match(r"^(qa|faq)_\d+(?:_(.*))?$", name)
-            if m and m.group(2):
-                slugs.add(m.group(2))
-    return slugs
+            m = re.match(r"^(qa|faq)_(\d+)(?:_(.*))?$", name)
+            if not m:
+                continue
+            max_id = max(max_id, int(m.group(2)))
+            if m.group(3):
+                slugs.add(m.group(3))
+    return slugs, max_id
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument(
-        "--bucket",
-        default="wis-faq-bucket",
-        help="Target FAQ bucket (default: wis-faq-bucket, the us-west-2 master)",
-    )
-    parser.add_argument("--region", default="us-west-2")
-    parser.add_argument("--profile", default=None, help="AWS profile; falls back to default chain")
-    parser.add_argument(
-        "--start-id",
-        type=int,
-        default=457,
-        help=(
-            "Starting N for qa_N_slug.txt filenames. Check existing bucket with "
-            "`aws s3 ls s3://wis-faq-bucket/ | grep -oE 'qa_[0-9]+' | sort -t_ -k2 -n | tail -1` "
-            "before choosing this to avoid collisions."
-        ),
-    )
     parser.add_argument("--dry-run", action="store_true", help="Print without uploading")
     parser.add_argument("--sleep", type=float, default=0.5, help="Seconds between fetches")
     parser.add_argument("--limit", type=int, default=None, help="Process only first N URLs (debug)")
-    parser.add_argument(
-        "--skip-existing-check",
-        action="store_true",
-        help="Skip the slug-dedup check against the bucket",
-    )
-    parser.add_argument(
-        "--faq-url-table",
-        default=None,
-        help="If set, upsert normalized-question -> source_url into this DynamoDB table",
-    )
-    parser.add_argument(
-        "--table-region",
-        default="us-east-1",
-        help="Region of --faq-url-table (FAQ master bucket is us-west-2; the table is us-east-1)",
-    )
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args()
 
     logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(message)s")
+
+    outputs = require_outputs("GraphRAGFaqBucketName", "GraphRAGFaqUrlTableName")
+    bucket = outputs["GraphRAGFaqBucketName"]
 
     urls = FAQ_URLS[: args.limit] if args.limit else FAQ_URLS
     logger.info(f"Processing {len(urls)} FAQ pages")
@@ -297,38 +277,17 @@ def main() -> int:
     records = iter_qa_records(urls, sleep_seconds=args.sleep)
     logger.info(f"Extracted {len(records)} total Q/A pairs")
 
-    if not args.skip_existing_check:
-        existing = fetch_existing_slugs(args.bucket, args.region, args.profile)
-        logger.info(f"Existing FAQ bucket has {len(existing)} slugs")
-        filtered: list[tuple[str, str, str]] = []
-        skipped_dupes = 0
-        for source_url, q, a in records:
-            slug = _slugify(q)
-            if slug in existing:
-                skipped_dupes += 1
-                continue
-            filtered.append((source_url, q, a))
-        logger.info(
-            "After slug-dedup against existing bucket: "
-            f"{len(filtered)} new, {skipped_dupes} skipped"
-        )
-        records = filtered
+    existing, max_id = scan_faq_bucket(bucket)
+    records = [(url, q, a) for url, q, a in records if _slugify(q) not in existing]
+    logger.info(f"{len(records)} new questions ({len(existing)} already in s3://{bucket})")
+    if not records:
+        return 0
 
-    # Write phase
-    session = boto3.Session(profile_name=args.profile) if args.profile else boto3.Session()
-    s3 = session.client("s3", region_name=args.region)
-
-    faq_url_table = None
-    if args.faq_url_table:
-        faq_url_table = session.resource("dynamodb", region_name=args.table_region).Table(
-            args.faq_url_table
-        )
-
-    next_id = args.start_id
-    uploaded = 0
+    s3 = boto3.client("s3", region_name=region())
+    faq_url_table = open_faq_url_table(outputs)
+    next_id = max_id + 1
     for source_url, q, a in records:
-        slug = _slugify(q)
-        key = f"qa_{next_id}_{slug}.txt"
+        key = f"qa_{next_id}_{_slugify(q)}.txt"
         body = format_qa_file(q, a)
         if args.dry_run:
             print(f"[DRY] {key}  <- {source_url}")
@@ -336,23 +295,19 @@ def main() -> int:
             print(f"       A: {a[:150]}")
         else:
             s3.put_object(
-                Bucket=args.bucket,
-                Key=key,
-                Body=body.encode("utf-8"),
-                ContentType="text/plain",
+                Bucket=bucket, Key=key, Body=body.encode("utf-8"), ContentType="text/plain"
             )
-            logger.info(f"uploaded s3://{args.bucket}/{key} ({len(body)} bytes)")
-            if faq_url_table is not None:
-                faq_url_table.put_item(
-                    Item={
-                        "normalized_question": normalize_question(q),
-                        "source_url": source_url,
-                    }
-                )
+            faq_url_table.put_item(
+                Item={"normalized_question": normalize_question(q), "source_url": source_url}
+            )
+            logger.info(f"uploaded s3://{bucket}/{key} ({len(body)} bytes)")
         next_id += 1
-        uploaded += 1
 
-    logger.info(f"{'DRY RUN ' if args.dry_run else ''}Complete: {uploaded} files")
+    if args.dry_run:
+        logger.info(f"DRY RUN: {len(records)} files would be added")
+        return 0
+    logger.info(f"Added {len(records)} files")
+    sync_faq_knowledge_base()
     return 0
 
 

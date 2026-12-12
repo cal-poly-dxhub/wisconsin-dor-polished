@@ -196,7 +196,7 @@ export class WisconsinBotStack extends cdk.Stack {
       description: 'FAQ Bedrock KB Data Source ID (GraphRAG)',
     });
 
-    // Read by tools/ingestion/ops/seed_faq_url_table.py.
+    // Read by tools/stack_setup.py and tools/ingestion/ops/extract_faq_qa_pairs.py.
     new cdk.CfnOutput(this, 'GraphRAGFaqUrlTableName', {
       value: graphRAGStack.faqUrlTable.tableName,
       description: 'DynamoDB table mapping normalized FAQ question to its URL',

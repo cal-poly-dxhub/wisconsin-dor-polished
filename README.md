@@ -154,22 +154,12 @@ uv run ruff check . && uv run ruff format .  # Python
 
 ### Deploy
 
-```bash
-bun run deploy     # bundles lambdas + cdk deploy (stack defaults to WisconsinBotGraphRAG)
-```
+See [`docs/deploy.md`](docs/deploy.md) for a first deployment into a new account and for
+routine updates. In short, from the repository root:
 
-For GraphRAG-specific deploys:
 ```bash
-cd infra
-AWS_PROFILE=<profile> AWS_REGION=us-east-1 cdk diff -c stackName=WisconsinBotGraphRAG
-AWS_PROFILE=<profile> AWS_REGION=us-east-1 cdk deploy -c stackName=WisconsinBotGraphRAG --require-approval never
-```
-
-### First-Time Setup
-
-After initial deploy, run:
-```bash
-bun run first-time   # uploads model configs + syncs FAQ data
+bun run deploy           # bundle Lambdas, run preflight checks, cdk deploy
+bun run upload-prompts   # copy config/model_configs.toml to DynamoDB (no deploy needed)
 ```
 
 #### Local Frontend Environment

@@ -44,10 +44,10 @@ Also managed by CDK bootstrap, not the app: the `CDKToolkit` stack (`cdk bootstr
 |---|---|---|
 | Raw bucket (`raw/`, `worksheets/`, `flowcharts/`, case-law text) | 5,924 objects / 0.33 GB | `aws s3 sync s3://<old-raw> s3://<new-raw>` (cross-account: grant the DOR deploy role read on the old bucket, or push from the DxHub side with a bucket policy on the new one). |
 | Work bucket (`extracted/`, `embedded/`, `classified/`, `aliases/`, staging caches) | 19,200 objects / 2.14 GB | Same `s3 sync`. This is the expensive-to-regenerate cache (LLM classification + Nova aliases + Titan embeddings); copying it makes the Neptune load a no-Bedrock-cost operation. |
-| FAQ bucket | 1,244 objects / 0.5 MB | `s3 sync`, then **trigger a KB ingestion job** on the new data source (`tools/ingestion/scripts/sync_faq_bucket.sh` does both). |
+| FAQ bucket | 1,244 objects / 0.5 MB | `bun run setup export-data` / `import-data`, then `bun run setup sync-faqs` to index it. |
 | Neptune graph | ~2,015 document nodes, ~42k chunks, 8.0 GB on a fresh load | **Not** a CDK resource and **not** a snapshot copy across accounts. Create the graph, pin its id in `infra/cdk.json`, then run a full load from the copied work bucket: scale to 128 m-NCU, `run_fargate.sh load` (no `--graph-id` needed once pinned), scale back to 32 (`docs/annual-refresh-runbook.md` has the exact sequence). ~1 h wall clock. |
 | `ModelConfigTable` (prompts) | 5 entries — `agenticRetrieval`, `answerStream`, `adequacyJudge`, `personaGovernment`, `personaCitizen` | `AWS_PROFILE=<your-profile> python tools/upload_model_configs.py` (auto-discovers the table from stack outputs). Source of truth is `config/model_configs.toml`. |
-| `FaqUrlTable` | 633 items | `python tools/ingestion/ops/seed_faq_url_table.py --table <FaqUrlTableName> --faqs <faqs.json>`. The FAQ JSON is not in the repo (its old `documents/` home was removed); easiest is to copy the table itself — `aws dynamodb scan` the old table and `batch-write-item` into the new one. |
+| `FaqUrlTable` | 633 items | Copied by `bun run setup export-data` / `import-data`. |
 | `ChatHistoryTable` / `SessionTable` | 1,039 queries / 688 sessions | **Recommend not migrating.** They are pilot-tester data keyed to Cognito `sub`s that will not exist under SSO; DOR should decide retention (§3). If DOR wants the pilot Q&A for analysis, export once with `aws dynamodb scan` to S3/CSV and hand it over out-of-band. |
 | Cognito users | 38 users, 2 in `Admins` | **Not migrated** — SSO replaces them (§2). CDK creates the `Admins` group; add its members (or switch to an SSO-claim equivalent). |
 | Bedrock model access | — | Manual console step in DOR's account: enable Anthropic Claude Sonnet 4.6, Claude Haiku 4.5, Amazon Nova 2 Lite, Titan Embed Text v2, and (extract.py doc classification) Claude Sonnet 4. Verify cross-region inference profile IDs with `aws bedrock list-inference-profiles` — the code uses `us.anthropic.claude-sonnet-4-6`, `us.anthropic.claude-haiku-4-5-20251001-v1:0`, `us.amazon.nova-2-lite-v1:0`, `amazon.titan-embed-text-v2:0`. Ask the AWS account manager to raise Bedrock TPM quotas before a 112-user rollout. |
@@ -245,7 +245,7 @@ for production), `r7g.medium` $65, `m6g.large` $93, `r6g.large` $122 per month. 
 one node has no redundancy (FAQ search is unavailable during maintenance or a failure; two
 nodes add ~$50/month), the domain needs version upgrades and patching that Serverless handles,
 and the Bedrock Knowledge Base must be rebuilt once against the new store (a KB's vector store
-cannot be changed in place), then the FAQs re-synced with `sync_faq_bucket.sh` and the
+cannot be changed in place), then the FAQs re-indexed with `bun run setup sync-faqs` and the
 Lambda's `FAQ_KNOWLEDGE_BASE_ID` repointed. About a day, after hours.
 
 For reference, over the last 60 days answers cited a Knowledge Base FAQ in 4 of 441 cases and

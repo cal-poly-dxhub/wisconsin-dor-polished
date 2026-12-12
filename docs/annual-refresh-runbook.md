@@ -71,7 +71,7 @@ pipeline that rebuilds the graph from them.
   Separate, smaller pieces the chatbot also reads:
 
   ┌────────────────────────┐   FAQ files live in a second bucket and are indexed by an
-  │ FAQ KNOWLEDGE BASE     │   AWS "Bedrock Knowledge Base". Updated by sync_faq_bucket.sh.
+  │ FAQ KNOWLEDGE BASE     │   AWS "Bedrock Knowledge Base". Updated by extract_faq_qa_pairs.py.
   └────────────────────────┘
   ┌────────────────────────┐   The chatbot's instructions ("prompts") live in a DynamoDB
   │ PROMPTS (DynamoDB)     │   table. Source of truth is config/model_configs.toml.
@@ -791,56 +791,25 @@ call an engineer with the two JSON files
 
 ### Step 3.11 — FAQ sync
 
-**What:** the FAQs are *not* in the graph. They live as files in a separate bucket
-(`wis-faq-bucket`, in us-west-2 — the bucket DOR's FAQ export lands in) and are indexed
-by a Bedrock Knowledge Base. This script copies any changed files to the chatbot's FAQ
-bucket and tells the Knowledge Base to re-index.
+**What:** the FAQs are *not* in the graph. Each question and answer is a text file in the
+stack's FAQ bucket, indexed by a Bedrock Knowledge Base, and a lookup table records the
+revenue.wi.gov page each question came from so its source card links there. One script
+reads the DOR FAQ pages, uploads only questions the bucket does not already have, records
+their pages, and re-indexes the knowledge base.
 
-**When:** whenever DOR publishes updated FAQ files to `wis-faq-bucket`. Do it at least
-at the yearly refresh.
+**When:** whenever DOR publishes new FAQ pages or questions. Do it at least at the yearly
+refresh. To add a new FAQ page, add its URL to `FAQ_URLS` in the script first.
 
 **Time:** 5–15 minutes (the re-index waits for AWS). **Cost:** < $1.
 
 ```bash
-./tools/ingestion/scripts/sync_faq_bucket.sh
+uv run python tools/ingestion/ops/extract_faq_qa_pairs.py --dry-run   # preview
+uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
 ```
 
-Expected output:
-
-```
-==> Looking up GraphRAG FAQ bucket and KB IDs from CloudFormation stack outputs...
-  Source:      s3://wis-faq-bucket (us-west-2)
-  Target:      s3://wisconsinbotgraphrag-...-faqbucket... (us-east-1)
-  KB ID:       ABCDEF1234
-  DataSource:  GHIJKL5678
-==> Syncing FAQ files...
-copy: s3://wis-faq-bucket/... to s3://.../...
-  212 files in target bucket.
-==> Starting Bedrock KB ingestion job...
-  Ingestion job started: 0a1b2c3d-...
-==> Waiting for ingestion to complete...
-  Status: STARTING
-  Status: IN_PROGRESS
-  Status: COMPLETE
-==> Ingestion complete!
-```
-
-**What "pass" looks like:** `Status: COMPLETE`. If it prints `FAILED`, open the AWS
-console → Bedrock → Knowledge bases → the KB → Data source → "Sync history" for the
-reason (usually a file that is not valid text/JSON).
-
-If FAQ *questions or their source URLs* changed (not just answers), also refresh the
-question→URL lookup table so citation cards link correctly. This needs the
-`documents/faqs.json` export that the FAQ pipeline produces — ask the engineer who
-maintains the FAQ export where the current copy lives, then:
-
-```bash
-FN=$(aws lambda list-functions --query "Functions[?contains(FunctionName,'AgenticRetrievalFunction')].FunctionName" --output text)
-TABLE=$(aws lambda get-function-configuration --function-name "$FN" \
-  --query 'Environment.Variables.FAQ_URL_TABLE_NAME' --output text)
-uv run python tools/ingestion/ops/seed_faq_url_table.py --table "$TABLE" --faqs /path/to/faqs.json --dry-run
-uv run python tools/ingestion/ops/seed_faq_url_table.py --table "$TABLE" --faqs /path/to/faqs.json
-```
+**What "pass" looks like:** the last line reports the indexing job finished with
+`0 failed`. To re-index without adding anything (for example after editing a file in the
+bucket by hand), run `bun run setup sync-faqs`.
 
 ### Step 3.12 — Case law (optional, engineer-assisted)
 
@@ -1327,7 +1296,7 @@ uv run python tools/ingestion/ops/run_recall_probe.py --compare-only
 #            uv run python tools/ingestion/ops/run_graph_regression.py --compare-only
 
 # ---------- 7. FAQs ----------
-./tools/ingestion/scripts/sync_faq_bucket.sh
+uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
 
 # ---------- 8. TID worksheets (after uploading the new .xlsx files to the raw bucket) ----------
 uv run --with openpyxl python -m tools.ingestion.worksheets.extract_worksheets --raw-bucket wis-raw-bucket-c8e69250

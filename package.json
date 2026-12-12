@@ -11,8 +11,9 @@
     "dev": "bun run --filter='*' dev",
     "pytest": "uv run pytest",
     "test": "bun run --elide-lines=0 --filter='*' test",
-    "deploy": "bun run bundle && bun run --elide-lines=0 --filter='infra' deploy",
-    "first-time": "uv run python tools/upload_model_configs.py && bash tools/ingestion/scripts/sync_faq_bucket.sh",
+    "deploy": "bun run bundle && bun run setup preflight && bun run --elide-lines=0 --filter='infra' deploy",
+    "setup": "uv run python -m tools.stack_setup",
+    "upload-prompts": "uv run python tools/upload_model_configs.py",
     "destroy": "bun run --elide-lines=0 --filter='infra' destroy",
     "bundle": "uv run tools/bundle.py",
     "stream": "sh -c 'aws logs tail /aws/lambda/$1 --follow' --"
@@ -25,7 +26,7 @@
     "@aws-cdk/cloud-assembly-schema": "^49.4.0"
   },
   "engines": {
-    "bun": "1.2.19"
+    "bun": ">=1.3"
   },
   "overrides": {
     "postcss": "^8.5.31"
