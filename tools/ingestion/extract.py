@@ -429,7 +429,7 @@ def list_documents(bucket: str, prefix: str) -> list[dict]:
         for obj in page.get("Contents", []):
             key = obj["Key"]
             if key.endswith(".metadata.json"):
-                sidecar_times[key.removesuffix(".metadata.json")] = obj["LastModified"]
+                sidecar_times[key] = obj["LastModified"]
                 continue
             parts = key.replace(prefix, "").split("/")
             if len(parts) == 3 and parts[0] == "case-law":
@@ -450,7 +450,7 @@ def list_documents(bucket: str, prefix: str) -> list[dict]:
                 docs[doc_id] = candidate
     # A changed sidecar (e.g. a manifest title override) also makes the doc changed.
     for doc in docs.values():
-        sidecar = sidecar_times.get(doc["key"])
+        sidecar = sidecar_times.get(_metadata_key_for(doc["key"]))
         if sidecar and sidecar > doc["last_modified"]:
             doc["last_modified"] = sidecar
     return list(docs.values())
@@ -1075,6 +1075,11 @@ def main():
         "whose raw file changed since their last extraction are processed.",
     )
     parser.add_argument(
+        "--doc-ids",
+        default="",
+        help="Only these doc_ids (comma-separated, exact match).",
+    )
+    parser.add_argument(
         "--allow-mass-delete",
         action="store_true",
         help="Allow removing the caches of more retired documents than the safety limit.",
@@ -1130,6 +1135,10 @@ def main():
         before = len(docs)
         docs = [d for d in docs if corpus.matches_filter(d["doc_id"], args.source_filter)]
         logger.info(f"Source filter '{args.source_filter}': {before} → {len(docs)} documents")
+    if args.doc_ids:
+        wanted = set(args.doc_ids.split(","))
+        docs = [d for d in docs if d["doc_id"] in wanted]
+        logger.info(f"Doc ids: {len(docs)} of {len(wanted)} found in the raw bucket")
 
     losers = corpus.load_dedup_losers(s3, args.work_bucket, args.cache_prefix)
     if losers:

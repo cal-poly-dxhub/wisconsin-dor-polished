@@ -156,16 +156,13 @@ def make_doc_id(category: str, url: str, explicit_id: str | None = None) -> str:
 HEADERS = {"User-Agent": "Mozilla/5.0 (WI-DOR-Bot/1.0)"}
 
 
-def download_file(url: str, max_retries: int = 3) -> tuple[bytes, str]:
-    """Download with retries. Returns (content_bytes, content_type)."""
+def fetch(url: str, max_retries: int = 3) -> requests.Response:
+    """GET with retries. Client errors other than 429 are not retried."""
     for attempt in range(max_retries):
         try:
             response = requests.get(url, headers=HEADERS, timeout=60)
             response.raise_for_status()
-            content_type = response.headers.get("Content-Type", "application/octet-stream")
-            if response.content.startswith(b"%PDF"):
-                content_type = "application/pdf"
-            return response.content, content_type
+            return response
         except requests.RequestException as exc:
             status = getattr(exc.response, "status_code", None)
             # A missing or forbidden page will not come back on retry; rate limits might.
@@ -174,6 +171,15 @@ def download_file(url: str, max_retries: int = 3) -> tuple[bytes, str]:
             logger.warning("  Retry %d/%d for %s: %s", attempt + 1, max_retries, url, exc)
             time.sleep(2**attempt)
     raise RuntimeError("unreachable")
+
+
+def download_file(url: str, max_retries: int = 3) -> tuple[bytes, str]:
+    """Download a file. Returns (content_bytes, content_type)."""
+    response = fetch(url, max_retries)
+    content_type = response.headers.get("Content-Type", "application/octet-stream")
+    if response.content.startswith(b"%PDF"):
+        content_type = "application/pdf"
+    return response.content, content_type
 
 
 def html_to_text(html: str) -> str:
@@ -196,10 +202,11 @@ def scrape_html_page(url: str) -> tuple[bytes, str]:
     Those come back as the raw PDF bytes, so they are stored and chunked as a
     PDF rather than as the PDF's bytes run through an HTML parser.
     """
-    data, content_type = download_file(url)
-    if "pdf" in content_type.lower():
-        return data, "application/pdf"
-    return html_to_text(data.decode("utf-8", errors="replace")).encode("utf-8"), "text/plain"
+    response = fetch(url)
+    content_type = response.headers.get("Content-Type", "")
+    if "pdf" in content_type.lower() or response.content.startswith(b"%PDF"):
+        return response.content, "application/pdf"
+    return html_to_text(response.text).encode("utf-8"), "text/plain"
 
 
 # ---------------------------------------------------------------------------
@@ -284,25 +291,34 @@ def upload_to_s3(bucket: str, key: str, data: bytes, content_type: str, metadata
     s3.put_object(
         Bucket=bucket, Key=f"{key}.metadata.json", Body=meta_json, ContentType="application/json"
     )
-    other = key.removesuffix(".pdf") + ".txt" if key.endswith(".pdf") else key[:-4] + ".pdf"
+    other = _other_key(key)
     for stale in (other, f"{other}.metadata.json"):
         s3.delete_object(Bucket=bucket, Key=stale)
 
 
-def list_raw_documents(bucket: str, prefix: str) -> dict[str, list[str]]:
-    """Return {doc_id: [keys]} for every manifest-style document in the raw bucket.
+def _other_key(key: str) -> str:
+    return key.removesuffix(".pdf") + ".txt" if key.endswith(".pdf") else key[:-4] + ".pdf"
 
-    Case law lives under raw/case-law/ and is managed by ingest_case_law.py, so
-    it is not listed here.
+
+def list_raw_documents(bucket: str, prefix: str) -> dict[str, list[str]]:
+    """Return {doc_id: [keys]} for every scraped document in the raw bucket.
+
+    Only folders holding a .pdf or .txt document count. Case law (raw/case-law/,
+    managed by ingest_case_law.py) and other files such as the TID worksheet
+    .xlsx forms are not listed, so they are never pruned.
     """
-    docs: dict[str, list[str]] = {}
+    folders: dict[str, list[str]] = {}
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
             parts = obj["Key"].removeprefix(prefix).split("/")
             if len(parts) == 2 and parts[0] != "case-law":
-                docs.setdefault(parts[0], []).append(obj["Key"])
-    return docs
+                folders.setdefault(parts[0], []).append(obj["Key"])
+    return {
+        doc_id: keys
+        for doc_id, keys in folders.items()
+        if any(k.endswith((".pdf", ".txt")) for k in keys)
+    }
 
 
 def is_admin_ingested(bucket: str, keys: list[str]) -> bool:
@@ -388,51 +404,79 @@ def process_document(entry: dict, *, bucket: str, prefix: str, force: bool, chec
     doc_id, url = entry["doc_id"], entry["url"]
     result = {"doc_id": doc_id, "url": url}
     try:
-        is_pdf = url.lower().split("?")[0].endswith(".pdf") or "pdf" in url.lower().split("?")[0]
+        is_pdf = "pdf" in url.lower().split("?")[0]
         data, content_type = download_file(url) if is_pdf else scrape_html_page(url)
 
         problem = content_problem(data, content_type)
+        if not problem and is_pdf and "pdf" not in content_type:
+            problem = f"expected a PDF, got {content_type or 'no content type'}"
         key = doc_key(prefix, doc_id, content_type)
         head = stored_object(bucket, key)
-        if not problem and head and not force and len(data) < head["ContentLength"] * MAX_SHRINK:
+        # The stored copy may be the other file type (a page that switched between
+        # HTML and PDF); compare sizes against whichever copy exists.
+        stored = head or stored_object(bucket, _other_key(key))
+        if (
+            not problem
+            and stored
+            and not force
+            and len(data) < stored["ContentLength"] * MAX_SHRINK
+        ):
             problem = (
                 f"download is {len(data)} bytes, under half the stored copy "
-                f"({head['ContentLength']} bytes); pass --force to accept it"
+                f"({stored['ContentLength']} bytes); pass --force to accept it"
             )
         if problem:
             return {**result, "status": "failed", "error": problem}
 
+        metadata = build_metadata(entry)
+        stored_meta = (stored_metadata(bucket, key) if head else None) or {}
         if head is None:
             status = "new"
         elif force:
             status = "forced"
         elif content_changed(bucket, key, data, head):
             status = "changed"
+        elif any(stored_meta.get(k) != v for k, v in metadata.items()):
+            status = "changed"  # e.g. a new source URL, title or date in the manifest
         else:
             return {**result, "status": "unchanged"}
+        # Fields the manifest does not set (such as a title added by hand) are kept.
+        metadata = {**stored_meta, **metadata}
 
         if not check:
-            config = entry["config"]
-            metadata = {
-                "doc_id": doc_id,
-                "source_url": url,
-                "doc_type": config["doc_type"],
-                "framework_id": config["framework_id"],
-                "authority_level": str(config["authority_level"]),
-                "category": entry["category"],
-            }
-            effective_date = entry["effective_date"] or extract_news_date(url)
-            if effective_date:
-                metadata["effective_date"] = effective_date
-            # A manifest `title:` wins over the LLM-classified title at extract time
-            # (extract.py reads metadata["title"] first). Use it when the PDF's
-            # opening pages don't name the document (e.g. WPAM Volume 2).
-            if entry["title"]:
-                metadata["title"] = entry["title"]
             upload_to_s3(bucket, key, data, content_type, metadata)
         return {**result, "status": status}
     except Exception as exc:  # noqa: BLE001 - every failure is reported per document
         return {**result, "status": "failed", "error": str(exc)}
+
+
+def build_metadata(entry: dict) -> dict:
+    config, url = entry["config"], entry["url"]
+    metadata = {
+        "doc_id": entry["doc_id"],
+        "source_url": url,
+        "doc_type": config["doc_type"],
+        "framework_id": config["framework_id"],
+        "authority_level": str(config["authority_level"]),
+        "category": entry["category"],
+    }
+    effective_date = entry["effective_date"] or extract_news_date(url)
+    if effective_date:
+        metadata["effective_date"] = effective_date
+    # A manifest `title:` wins over the LLM-classified title at extract time
+    # (extract.py reads metadata["title"] first). Use it when the PDF's
+    # opening pages don't name the document (e.g. WPAM Volume 2).
+    if entry["title"]:
+        metadata["title"] = entry["title"]
+    return metadata
+
+
+def stored_metadata(bucket: str, key: str) -> dict | None:
+    try:
+        body = s3.get_object(Bucket=bucket, Key=f"{key}.metadata.json")["Body"].read()
+    except Exception:  # noqa: BLE001 - a missing sidecar reads as "different"
+        return None
+    return json.loads(body).get("metadataAttributes")
 
 
 # ---------------------------------------------------------------------------

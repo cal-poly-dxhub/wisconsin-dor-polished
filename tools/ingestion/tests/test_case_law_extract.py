@@ -65,9 +65,7 @@ def test_summary_plus_selective_chunks_have_local_citations() -> None:
     assert result["chunks"][0]["metadata"]["content_role"] == "summary_holding"
     assert result["chunks"][0]["metadata"]["statute_refs"] == ["943.20"]
     assert all(chunk["metadata"]["content_role"] for chunk in result["chunks"])
-    assert any(
-        "943.20" in chunk["metadata"]["statute_refs"] for chunk in result["chunks"][1:]
-    )
+    assert any("943.20" in chunk["metadata"]["statute_refs"] for chunk in result["chunks"][1:])
     assert result["case_law_selection_fallback"] is False
 
 

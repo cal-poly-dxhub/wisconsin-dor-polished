@@ -1297,6 +1297,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "embedded/ is only rewritten on re-embed and stale titles regressed the graph 4x.",
     )
     parser.add_argument(
+        "--doc-ids",
+        default="",
+        help="Only these doc_ids (comma-separated, exact match).",
+    )
+    parser.add_argument(
         "--allow-mass-delete",
         action="store_true",
         help="Let Phase 9 remove more retired documents than the safety limit.",
@@ -1315,6 +1320,13 @@ def main():
 
     config = load_config(args.config)
     client, graph_id = get_neptune_client(resolve_graph_id(args.graph_id))
+    if args.cache_prefix and graph_id == os.environ.get("NEPTUNE_GRAPH_ID"):
+        # Phase 9 would compare the live graph with the staging caches and delete
+        # every document they lack.
+        raise SystemExit(
+            f"--cache-prefix '{args.cache_prefix}' would load staging caches into the pinned "
+            "production graph. Pass --graph-id <staging-graph-id>."
+        )
     logger.info(f"Graph: {graph_id}; cache prefix: '{args.cache_prefix}'")
     documents = load_embedded_docs(
         args.work_bucket,
@@ -1332,6 +1344,10 @@ def main():
             d for d in documents if corpus.matches_filter(d.get("doc_id", ""), args.source_filter)
         ]
         logger.info(f"Source filter '{args.source_filter}': {before} → {len(documents)} documents")
+    if args.doc_ids:
+        wanted = set(args.doc_ids.split(","))
+        documents = [d for d in documents if d.get("doc_id") in wanted]
+        logger.info(f"Doc ids: {len(documents)} of {len(wanted)} found in embedded/")
 
     phases = [
         (1, "Scaffold", lambda: phase_1_scaffold(client, graph_id, config)),
@@ -1346,7 +1362,9 @@ def main():
             lambda: phase_7_stub_resolution(
                 client,
                 graph_id,
-                only_doc_ids={d["doc_id"] for d in documents} if args.source_filter else None,
+                only_doc_ids=(
+                    {d["doc_id"] for d in documents} if args.source_filter or args.doc_ids else None
+                ),
             ),
         ),
         (8, "Vector Upserts", lambda: phase_8_vector_upserts(client, graph_id, documents)),

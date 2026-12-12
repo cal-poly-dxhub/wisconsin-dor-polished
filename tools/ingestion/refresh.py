@@ -154,11 +154,21 @@ def resize_graph(graph_id: str, memory: int) -> None:
 # --- Fargate -----------------------------------------------------------------
 
 
+class TaskLeftRunning(RuntimeError):
+    """The CLI stopped following a Fargate task that may still be running."""
+
+    def __init__(self, task_id: str, cause: BaseException):
+        super().__init__(f"Lost track of task {task_id}: {cause!r}")
+        self.task_id = task_id
+
+
 def run_task(stack: Stack, phase: str, env: dict[str, str]) -> bool:
     """Run one pipeline phase on Fargate and stream its log.
 
     Returns False when some documents failed and the rest were processed (the
-    task's log names them); any other failure stops the refresh.
+    task's log names them); any other failure stops the refresh. Raises
+    TaskLeftRunning if following the task fails (Ctrl-C, expired credentials,
+    repeated API errors) while it may still be running.
     """
     overrides = [{"name": "PHASE", "value": phase}] + [
         {"name": k, "value": v} for k, v in env.items() if v
@@ -166,7 +176,7 @@ def run_task(stack: Stack, phase: str, env: dict[str, str]) -> bool:
     detail = " ".join(f"{k}={v}" for k, v in env.items() if v)
     say(f"\n=== {phase} {detail}".rstrip())
     ecs = client("ecs")
-    task = ecs.run_task(
+    started = ecs.run_task(
         cluster=stack.cluster,
         taskDefinition=stack.task_definition,
         launchType="FARGATE",
@@ -178,38 +188,94 @@ def run_task(stack: Stack, phase: str, env: dict[str, str]) -> bool:
             }
         },
         overrides={"containerOverrides": [{"name": "ingestion", "environment": overrides}]},
-    )["tasks"][0]
-    task_id = task["taskArn"].rsplit("/", 1)[1]
+    )
+    if not started.get("tasks"):
+        fail(f"{phase} could not start: {started.get('failures')}")
+    task_arn = started["tasks"][0]["taskArn"]
+    task_id = task_arn.rsplit("/", 1)[1]
     stream = f"ingestion/ingestion/{task_id}"
     say(f"Task {task_id}. Log stream {stream} in /ecs/wis-dor-ingestion.")
 
     logs = client("logs")
     token = None
-    while True:
-        desc = ecs.describe_tasks(cluster=stack.cluster, tasks=[task["taskArn"]])["tasks"][0]
+
+    def drain() -> int:
+        nonlocal token
+        kwargs = {"logGroupName": "/ecs/wis-dor-ingestion", "logStreamName": stream}
+        kwargs.update({"nextToken": token} if token else {"startFromHead": True})
         try:
-            kwargs = {"logGroupName": "/ecs/wis-dor-ingestion", "logStreamName": stream}
-            if token:
-                kwargs["nextToken"] = token
-            else:
-                kwargs["startFromHead"] = True
             page = logs.get_log_events(**kwargs)
-            for event in page["events"]:
-                say(f"  {event['message']}")
-            token = page["nextForwardToken"]
         except logs.exceptions.ResourceNotFoundException:
-            pass  # the stream appears once the container starts
-        if desc["lastStatus"] == "STOPPED":
-            code = desc["containers"][0].get("exitCode")
-            if code == corpus.EXIT_SOME_FAILED:
-                say(f"=== {phase} finished; some documents failed (see FAILED above)")
-                return False
-            if code != 0:
-                reason = desc["containers"][0].get("reason") or desc.get("stoppedReason", "")
-                fail(f"{phase} failed (exit code {code}). {reason}".strip())
-            say(f"=== {phase} finished")
-            return True
-        time.sleep(15)
+            return 0  # the stream appears once the container starts
+        for event in page["events"]:
+            say(f"  {event['message']}")
+        token = page["nextForwardToken"]
+        return len(page["events"])
+
+    errors = 0
+    try:
+        while True:
+            try:
+                desc = ecs.describe_tasks(cluster=stack.cluster, tasks=[task_arn])["tasks"][0]
+                drain()
+                errors = 0
+            except Exception as e:  # noqa: BLE001 - transient API errors while polling
+                errors += 1
+                if errors >= 10:
+                    raise
+                say(f"  (polling error, retrying: {e})")
+                time.sleep(30)
+                continue
+            if desc["lastStatus"] == "STOPPED":
+                break
+            time.sleep(15)
+    except BaseException as e:
+        raise TaskLeftRunning(task_id, e) from e
+
+    # CloudWatch can lag the task's exit; read until the log stops growing.
+    for _ in range(4):
+        if not drain():
+            time.sleep(5)
+    code = desc["containers"][0].get("exitCode")
+    if code == corpus.EXIT_SOME_FAILED:
+        say(f"=== {phase} finished; some documents failed (see FAILED above)")
+        return False
+    if code != 0:
+        reason = desc["containers"][0].get("reason") or desc.get("stoppedReason", "")
+        fail(f"{phase} failed (exit code {code}). {reason}".strip())
+    say(f"=== {phase} finished")
+    return True
+
+
+def load_at_full_size(stack: Stack, graph: dict, env: dict[str, str]) -> bool:
+    """Run a full load with the graph scaled up, then scale it back.
+
+    The graph is scaled back only once the load task has stopped. If the CLI
+    loses track of a load that may still be running, it leaves the size alone
+    and prints the command to scale down later.
+    """
+    original = graph["provisionedMemory"]
+    scale = original < FULL_LOAD_MEMORY
+    if scale:
+        resize_graph(stack.graph_id, FULL_LOAD_MEMORY)
+    try:
+        ok = run_task(stack, "load", env)
+    except TaskLeftRunning as e:
+        if scale:
+            say(
+                f"\nThe load task {e.task_id} may still be running, so the graph was left at "
+                f"{FULL_LOAD_MEMORY} m-NCU. When the task has stopped, scale it back with:\n"
+                f"  aws neptune-graph update-graph --graph-identifier {stack.graph_id} "
+                f"--provisioned-memory {original}"
+            )
+        raise
+    except BaseException:
+        if scale:  # the task stopped with an error
+            resize_graph(stack.graph_id, original)
+        raise
+    if scale:
+        resize_graph(stack.graph_id, original)
+    return ok
 
 
 # --- backups -----------------------------------------------------------------
@@ -218,6 +284,20 @@ def run_task(stack: Stack, phase: str, env: dict[str, str]) -> bool:
 def s3_sync(src: str, dst: str, *extra: str) -> None:
     cmd = ["aws", "s3", "sync", src, dst, "--region", region(), "--only-show-errors", *extra]
     subprocess.run(cmd, check=True)
+
+
+def s3_rm(prefix_url: str) -> None:
+    subprocess.run(
+        ["aws", "s3", "rm", prefix_url, "--recursive", "--region", region(), "--only-show-errors"],
+        check=True,
+    )
+
+
+def s3_copy(src: str, dst: str) -> None:
+    subprocess.run(
+        ["aws", "s3", "cp", src, dst, "--recursive", "--region", region(), "--only-show-errors"],
+        check=True,
+    )
 
 
 def list_backups(work_bucket: str) -> list[str]:
@@ -243,19 +323,7 @@ def take_backup(work_bucket: str) -> str:
         )
     for old in list_backups(work_bucket)[:-BACKUPS_KEPT]:
         say(f"  removing old backup {old}")
-        subprocess.run(
-            [
-                "aws",
-                "s3",
-                "rm",
-                f"s3://{work_bucket}/{BACKUP_ROOT}{old}/",
-                "--recursive",
-                "--region",
-                region(),
-                "--only-show-errors",
-            ],
-            check=True,
-        )
+        s3_rm(f"s3://{work_bucket}/{BACKUP_ROOT}{old}/")
     return name
 
 
@@ -269,10 +337,32 @@ def pending_changes(stack: Stack) -> tuple[list[str], list[str]]:
     docs = extract.list_documents(stack.raw_bucket, "raw/")
     extracted = extract.list_extracted_times(stack.work_bucket)
     losers = corpus.load_dedup_losers(s3, stack.work_bucket)
-    changed = [d["doc_id"] for d in extract.select_changed(docs, extracted)]
-    changed = sorted(set(changed) - losers)
+    changed = {d["doc_id"] for d in extract.select_changed(docs, extracted)}
+    changed |= read_reprocess(stack.work_bucket) & {d["doc_id"] for d in docs}
+    changed = sorted(changed - losers)
     retired = sorted(set(extracted) - {d["doc_id"] for d in docs})
     return changed, retired
+
+
+REPROCESS_KEY = "refresh/reprocess.json"
+
+
+def read_reprocess(work_bucket: str) -> set[str]:
+    """Doc ids a rollback marked for reprocessing (their raw files are newer than the backup)."""
+    s3 = client("s3")
+    try:
+        body = s3.get_object(Bucket=work_bucket, Key=REPROCESS_KEY)["Body"].read()
+    except s3.exceptions.NoSuchKey:
+        return set()
+    return set(json.loads(body))
+
+
+def write_reprocess(work_bucket: str, doc_ids: set[str]) -> None:
+    s3 = client("s3")
+    if doc_ids:
+        s3.put_object(Bucket=work_bucket, Key=REPROCESS_KEY, Body=json.dumps(sorted(doc_ids)))
+    else:
+        s3.delete_object(Bucket=work_bucket, Key=REPROCESS_KEY)
 
 
 def print_scrape(outcome: dict) -> None:
@@ -314,7 +404,7 @@ def cmd_check(args) -> int:
 
 
 def load_env(ids: list[str] | None) -> dict[str, str]:
-    return {"SOURCE_FILTER": ",".join(ids) if ids else ""}
+    return {"DOC_IDS": ",".join(ids) if ids else ""}
 
 
 def cmd_run(args) -> int:
@@ -365,18 +455,12 @@ def cmd_run(args) -> int:
     say(f"Backup: {backup}  (undo with: bun run refresh rollback {backup})")
 
     force = "true" if args.doc else ""
+    reprocess = read_reprocess(stack.work_bucket)
     ok = True
     if full:
         ok &= run_task(stack, "extract", {"ALLOW_MASS_DELETE": mass})
         ok &= run_task(stack, "embed", {"ALLOW_MASS_DELETE": mass})
-        original = graph["provisionedMemory"]
-        if original < FULL_LOAD_MEMORY:
-            resize_graph(stack.graph_id, FULL_LOAD_MEMORY)
-        try:
-            run_task(stack, "load", {"ALLOW_MASS_DELETE": mass})
-        finally:
-            if original < FULL_LOAD_MEMORY:
-                resize_graph(stack.graph_id, original)
+        load_at_full_size(stack, graph, {"ALLOW_MASS_DELETE": mass})
     elif changed:
         selected = {**load_env(changed), "ALLOW_MASS_DELETE": mass}
         ok &= run_task(stack, "extract", {**selected, "FORCE": force})
@@ -387,6 +471,9 @@ def cmd_run(args) -> int:
         run_task(stack, "extract", {"ALLOW_MASS_DELETE": mass})
         run_task(stack, "embed", {"ALLOW_MASS_DELETE": mass})
         run_task(stack, "load", {"START_PHASE": "9", "ALLOW_MASS_DELETE": mass})
+
+    if reprocess:
+        write_reprocess(stack.work_bucket, set())  # processed above
 
     say("")
     problems = verify(stack)
@@ -478,34 +565,46 @@ def cmd_rollback(args) -> int:
 
     say(f"Restoring the caches from backup {args.backup}...")
     for prefix in CACHE_PREFIXES:
-        s3_sync(
+        # Remove, then copy: `aws s3 sync` would skip files the refresh rewrote
+        # with the same size, because the backup copies are older.
+        s3_rm(f"s3://{stack.work_bucket}/{prefix}/")
+        s3_copy(
             f"s3://{stack.work_bucket}/{BACKUP_ROOT}{args.backup}/{prefix}/",
             f"s3://{stack.work_bucket}/{prefix}/",
-            "--delete",
         )
-    original = graph["provisionedMemory"]
-    if original < FULL_LOAD_MEMORY:
-        resize_graph(stack.graph_id, FULL_LOAD_MEMORY)
-    try:
-        run_task(stack, "load", {"ALLOW_MASS_DELETE": "true" if args.allow_mass_delete else ""})
-    finally:
-        if original < FULL_LOAD_MEMORY:
-            resize_graph(stack.graph_id, original)
-    say(
-        "\nThe raw bucket was not rolled back, so the next `bun run refresh run` processes "
-        "the newer source files again. Fix the cause first."
-    )
+    # The restored caches are now newer than every raw file, so mark the raw files
+    # changed since the backup for the next refresh to process again.
+    taken = datetime.strptime(args.backup, "%Y-%m-%d-%H%M").replace(tzinfo=CENTRAL)
+    newer = {
+        d["doc_id"]
+        for d in extract.list_documents(stack.raw_bucket, "raw/")
+        if d["last_modified"] > taken
+    }
+    write_reprocess(stack.work_bucket, newer)
+
+    load_at_full_size(stack, graph, {"ALLOW_MASS_DELETE": "true" if args.allow_mass_delete else ""})
+    if newer:
+        say(
+            f"\n{len(newer)} source file(s) changed after this backup. The next "
+            "`bun run refresh run` processes them again, so fix the cause first."
+        )
     return 1 if verify(stack) else 0
 
 
 def cmd_phase(args) -> int:
+    if args.doc and args.source_filter:
+        fail("Pass --doc or --source-filter, not both.")
+    if args.name == "load" and args.cache_prefix and not args.graph_id:
+        fail("--cache-prefix with load needs --graph-id <staging-graph-id>.")
     stack = Stack()
     if not args.skip_image_check:
         require_current_image(stack)
-    if args.name == "load" and not args.doc and not args.start_phase:
+    selective = args.doc or args.source_filter or args.start_phase or args.graph_id
+    if args.name == "load" and not selective:
         require_after_hours("A full load", args.now)
     env = {
         **load_env(args.doc),
+        "SOURCE_FILTER": args.source_filter or "",
         "FORCE": "true" if args.force else "",
         "RECLASSIFY": "true" if args.reclassify else "",
         "START_PHASE": str(args.start_phase or ""),
@@ -517,10 +616,7 @@ def cmd_phase(args) -> int:
         "EMBED_INPUT": args.embed_input or "",
         "ALLOW_MASS_DELETE": "true" if args.allow_mass_delete else "",
     }
-    if args.source_filter:
-        env["SOURCE_FILTER"] = args.source_filter
-    run_task(stack, args.name, env)
-    return 0
+    return 0 if run_task(stack, args.name, env) else 1
 
 
 def main(argv: list[str] | None = None) -> int:

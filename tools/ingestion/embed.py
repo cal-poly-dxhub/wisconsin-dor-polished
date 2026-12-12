@@ -355,6 +355,11 @@ def main():
         "is newer than their embedding are processed.",
     )
     parser.add_argument(
+        "--doc-ids",
+        default="",
+        help="Only these doc_ids (comma-separated, exact match).",
+    )
+    parser.add_argument(
         "--allow-mass-delete",
         action="store_true",
         help="Allow removing more stale embeddings than the safety limit.",
@@ -400,6 +405,10 @@ def main():
         before = len(docs)
         docs = [d for d in docs if corpus.matches_filter(d["doc_id"], args.source_filter)]
         logger.info(f"Source filter '{args.source_filter}': {before} → {len(docs)} documents")
+    if args.doc_ids:
+        wanted = set(args.doc_ids.split(","))
+        docs = [d for d in docs if d["doc_id"] in wanted]
+        logger.info(f"Doc ids: {len(docs)} of {len(wanted)} found in extracted/")
 
     losers = corpus.load_dedup_losers(s3, args.work_bucket, cache_prefix)
     if losers:

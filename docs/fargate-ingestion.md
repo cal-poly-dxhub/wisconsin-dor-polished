@@ -35,14 +35,16 @@ Python module invocation:
 sequential commands in one task. The container hard-codes
 `CONFIG=/app/tools/ingestion/config/ingest_config.yaml`. Env vars map to CLI
 flags via `${VAR:+--flag}` expansion: `SOURCE_FILTER` (a doc-id prefix, or several
-comma-separated), `FORCE`, `RECLASSIFY`, `START_PHASE`, `STOP_AFTER_PHASE`,
+comma-separated), `DOC_IDS` (exact doc ids, comma-separated), `FORCE`, `RECLASSIFY`, `START_PHASE`, `STOP_AFTER_PHASE`,
 `MAX_WORKERS`, `CACHE_PREFIX` (`--cache-prefix`, staging runs), `GRAPH_ID`
 (`--graph-id`, blue/green override only), `ALIASES` / `ALIASES_ONLY` (extract alias
 generation / alias-only backfill), `EMBED_INPUT` (`--embed-input plain|enriched`) and
 `ALLOW_MASS_DELETE` (lift the retired-document safety limit).
 
 Extract and embed process only new and changed documents unless `FORCE` is set. Both
-exit 3 when some documents failed and the rest were processed, and 1 on a crash.
+exit 3 when some documents failed and the rest were processed, and 1 on a crash; `full`
+continues past a 3 and returns it at the end. `load` refuses `CACHE_PREFIX` on the pinned
+graph, because Phase 9 would delete every document the staging caches lack.
 
 ## Prerequisites
 

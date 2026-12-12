@@ -19,9 +19,11 @@ standards. This page covers keeping that knowledge base current.
 changed:
 
 1. **Scrape.** Each URL is downloaded and compared with the stored copy. New and changed
-   documents are saved to the raw bucket. Documents whose URL was removed from the
-   manifest are deleted. A download that looks wrong (an error page, a truncated file, or
-   less than half the size of the stored copy) is reported and the stored copy is kept.
+   documents are saved to the raw bucket, and so are changes to a document's manifest
+   entry (its URL, title or date). Documents whose URL was removed from the manifest are
+   deleted. A download that looks wrong (an error page, a web page where a PDF was
+   expected, or less than half the size of the stored copy) is reported and the stored
+   copy is kept.
 2. **Back up.** The processing caches are copied to `backups/<date>` in the work bucket.
    The three newest backups are kept.
 3. **Extract.** Each new or changed document is split into chunks and classified.
@@ -143,8 +145,9 @@ bun run refresh rollback <backup>     # restore one
 
 A rollback restores the processing caches from the backup and reloads the whole graph
 from them, so it takes two to four hours and runs outside business hours. Documents
-added since the backup are removed from the graph. The raw bucket is not rolled back, so
-the next refresh processes the newer source files again; fix the cause first.
+added since the backup are removed from the graph. The raw bucket is not rolled back:
+source files downloaded after the backup are marked, and the next refresh processes them
+again, so fix the cause first.
 
 ## FAQs
 
@@ -171,11 +174,10 @@ than the graph. When DOR reissues them:
 uv run python -m tools.ingestion.worksheets.extract_worksheets
 ```
 
-The script reads each form from the raw bucket at
-`raw/form_instructions-<name>/form_instructions-<name>.xlsx`, or downloads it from
-`revenue.wi.gov/DORForms/<name>.xlsx` when it is not there. To pick up new versions,
-upload them to those keys first, or delete the old copies so the script downloads fresh
-ones.
+The script downloads each form from `revenue.wi.gov/DORForms/<name>.xlsx`, unless a copy
+is stored in the raw bucket at `raw/form_instructions-<name>/form_instructions-<name>.xlsx`,
+which takes precedence. If such a copy exists from an earlier year, delete it so the
+script downloads the current form.
 
 ## Decision flowcharts
 
@@ -235,7 +237,8 @@ bun run refresh run
 | `tools/ingestion has changed since the image was built` | Run `tools/ingestion/docker/build_and_push.sh`. |
 | `Refusing to delete N of M ...` | More documents would be removed than the safety limit. Check the manifest; if the removal is intended, add `--allow-mass-delete`. |
 | `A full load rewrites much of the graph ...` | Run outside business hours, or pass `--now`. |
-| `extract failed (exit code 1)` and a `FAILED (n): [...]` log line | Those documents could not be processed and kept their previous version. The log above it has the error for each. |
+| `Some documents could not be processed` | The `FAILED (n): [...]` line in the log names them; they kept their previous version, and the log above it has the error for each. The rest of the refresh completed. |
+| `The load task ... may still be running, so the graph was left at 128 m-NCU` | The command stopped following a full load (for example after Ctrl-C or expired credentials). Check the task in the ECS console; when it has stopped, run the printed command to scale the graph back. |
 | `PROBLEM: ... manifest documents missing from the graph` | Run `bun run refresh run --doc <doc-id>` for them. |
 
 The Fargate logs are in the CloudWatch log group `/ecs/wis-dor-ingestion`.

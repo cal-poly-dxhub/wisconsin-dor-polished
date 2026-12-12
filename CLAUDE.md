@@ -60,7 +60,8 @@ tools/ingestion/docker/build_and_push.sh   # REQUIRED after any tools/ingestion 
   (scraper prune → extract cache GC → embed GC → load Phase 9). Each deletion step is capped
   by `lib/corpus.check_deletion` (25 docs or 5%; `--allow-mass-delete` lifts it).
 - extract/embed process only new or changed docs unless `--force`, skip `dedup/losers.json`
-  ids, and exit 3 when some docs failed (1 on a crash).
+  ids, and exit 3 when some docs failed (1 on a crash). `--doc-ids a,b` (env `DOC_IDS`) is an
+  exact match; `--source-filter` matches prefixes (`statutes-70` also matches `statutes-706`).
 - The scraper keeps the stored copy when a download looks like an error page, is truncated,
   or is under half the stored size (`--force` accepts it). Docs from `/admin/ingest` carry
   `origin: admin-ingest` and are never pruned.

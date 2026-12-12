@@ -198,9 +198,10 @@ def _run(monkeypatch, changed, retired, *, busy=False, args=()):
     monkeypatch.setattr(refresh, "resize_graph", lambda gid, mem: calls.append(f"resize {mem}"))
     monkeypatch.setattr(refresh, "verify", lambda stack: calls.append("verify") or 0)
     monkeypatch.setattr(refresh, "in_business_hours", lambda now=None: busy)
+    monkeypatch.setattr(refresh, "read_reprocess", lambda bucket: set())
 
     def run_task(stack, phase, env):
-        calls.append(f"{phase} {env.get('SOURCE_FILTER', '')} {env.get('START_PHASE', '')}".strip())
+        calls.append(f"{phase} {env.get('DOC_IDS', '')} {env.get('START_PHASE', '')}".strip())
         return True
 
     monkeypatch.setattr(refresh, "run_task", run_task)
@@ -252,6 +253,21 @@ def test_graph_is_scaled_back_down_when_the_load_fails(monkeypatch):
     assert calls[-1] == "resize 32"
 
 
+def test_graph_stays_scaled_up_while_a_lost_load_may_still_run(monkeypatch):
+    calls = []
+    many = [f"d{i}" for i in range(refresh.TARGETED_MAX_DOCS + 1)]
+
+    def lost_load(stack, phase, env):
+        if phase == "load":
+            raise refresh.TaskLeftRunning("t1", KeyboardInterrupt())
+        return True
+
+    monkeypatch.setattr(refresh, "run_task", lost_load)
+    with pytest.raises(refresh.TaskLeftRunning):
+        _run_with(monkeypatch, many, calls)
+    assert calls == ["resize 128"]
+
+
 def _run_with(monkeypatch, changed, calls):
     monkeypatch.setattr(refresh, "Stack", _Stack)
     monkeypatch.setattr(refresh, "require_current_image", lambda stack: None)
@@ -263,4 +279,53 @@ def _run_with(monkeypatch, changed, calls):
     monkeypatch.setattr(refresh, "take_backup", lambda bucket: "b1")
     monkeypatch.setattr(refresh, "resize_graph", lambda gid, mem: calls.append(f"resize {mem}"))
     monkeypatch.setattr(refresh, "in_business_hours", lambda now=None: False)
+    monkeypatch.setattr(refresh, "read_reprocess", lambda bucket: set())
     refresh.main(["run"])
+
+
+def test_scraper_rejects_html_from_a_pdf_link_and_keeps_the_pdf():
+    fake = FakeS3()
+    pdf = b"%PDF-1.7" + b"x" * 5000
+    fake.put_bytes(RAW, "raw/statutes-70/statutes-70.pdf", pdf)
+    entry = _entry("statutes-70", "https://docs.legis.wisconsin.gov/document/statutes/ch.%2070.pdf")
+    with (
+        patch.object(scrape_documents, "s3", fake),
+        patch.object(scrape_documents, "download_file", return_value=(TEXT * 20, "text/html")),
+    ):
+        result = scrape_documents.process_document(
+            entry, bucket=RAW, prefix="raw/", force=False, check=False
+        )
+    assert result["status"] == "failed" and "expected a PDF" in result["error"]
+    assert fake.objects[(RAW, "raw/statutes-70/statutes-70.pdf")] == pdf
+
+
+def test_scraper_updates_a_changed_manifest_field_and_keeps_extra_ones():
+    fake = FakeS3()
+    _process(fake, TEXT)
+    key = "raw/news_pages-a/news_pages-a.txt.metadata.json"
+    meta = json.loads(fake.objects[(RAW, key)])
+    meta["metadataAttributes"]["title"] = "Hand-set title"
+    meta["metadataAttributes"]["source_url"] = "https://old.example/a"
+    fake.put_bytes(RAW, key, json.dumps(meta).encode())
+    assert _process(fake, TEXT)["status"] == "changed"
+    attrs = json.loads(fake.objects[(RAW, key)])["metadataAttributes"]
+    assert attrs["source_url"] == "https://www.revenue.wi.gov/a.aspx"
+    assert attrs["title"] == "Hand-set title"
+    assert _process(fake, TEXT)["status"] == "unchanged"
+
+
+def test_prune_ignores_folders_without_a_document():
+    fake = FakeS3()
+    fake.put_bytes(RAW, "raw/form_instructions-tidbase/form_instructions-tidbase.xlsx", b"x")
+    with patch.object(scrape_documents, "s3", fake):
+        assert scrape_documents.find_retired(RAW, "raw/", set()) == {}
+
+
+def test_extract_sees_case_law_sidecar_changes():
+    fake = FakeS3()
+    fake.put_bytes(RAW, "raw/case-law/n-w-2d/1-n-w-2d-1.txt", b"opinion")
+    fake.put_bytes(WORK, "extracted/case-law-1-n-w-2d-1.json", b"{}")
+    fake.put_bytes(RAW, "raw/case-law/n-w-2d/1-n-w-2d-1.metadata.json", b"{}")
+    with patch.object(extract, "s3", fake):
+        docs = extract.list_documents(RAW, "raw/")
+        assert extract.select_changed(docs, extract.list_extracted_times(WORK)) == docs
