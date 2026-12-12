@@ -4,16 +4,17 @@ set -euo pipefail
 PHASE="${PHASE:-}"
 CONFIG="/app/tools/ingestion/config/ingest_config.yaml"
 
-# Optional env → flag mappings (all set by scripts/run_fargate.sh):
+# Optional env → flag mappings (set by tools/ingestion/refresh.py):
 #   CACHE_PREFIX   → --cache-prefix <p>   (staging runs: "staging/")
 #   GRAPH_ID       → --graph-id           (blue/green override only, set by
-#                                          run_fargate.sh --graph-id; when unset,
+#                                          refresh phase --graph-id; when unset,
 #                                          load.py falls back to NEPTUNE_GRAPH_ID
 #                                          from the task definition = the pinned
 #                                          production graph)
 #   ALIASES        → --aliases            (extract: generate chunk aliases)
 #   ALIASES_ONLY   → --aliases-only       (extract: backfill aliases, no re-extraction)
 #   EMBED_INPUT    → --embed-input plain|enriched
+#   ALLOW_MASS_DELETE → --allow-mass-delete (lift the retired-document safety limit)
 CACHE_PREFIX="${CACHE_PREFIX:-}"
 GRAPH_ID="${GRAPH_ID:-}"
 
@@ -26,7 +27,7 @@ run_extract() {
     ${CACHE_PREFIX:+--cache-prefix "$CACHE_PREFIX"} \
     ${SOURCE_FILTER:+--source-filter "$SOURCE_FILTER"} \
     ${FORCE:+--force} \
-    ${SMART:+--smart} \
+    ${ALLOW_MASS_DELETE:+--allow-mass-delete} \
     ${RECLASSIFY:+--reclassify} \
     ${ALIASES:+--aliases} \
     ${ALIASES_ONLY:+--aliases-only}
@@ -41,7 +42,7 @@ run_embed() {
     ${EMBED_INPUT:+--embed-input "$EMBED_INPUT"} \
     ${SOURCE_FILTER:+--source-filter "$SOURCE_FILTER"} \
     ${FORCE:+--force} \
-    ${SMART:+--smart}
+    ${ALLOW_MASS_DELETE:+--allow-mass-delete}
 }
 
 run_load() {
@@ -51,6 +52,7 @@ run_load() {
     --config "$CONFIG" \
     ${CACHE_PREFIX:+--cache-prefix "$CACHE_PREFIX"} \
     ${SOURCE_FILTER:+--source-filter "$SOURCE_FILTER"} \
+    ${ALLOW_MASS_DELETE:+--allow-mass-delete} \
     "$@"
 }
 

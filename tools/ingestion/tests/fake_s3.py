@@ -7,6 +7,7 @@ No moto dependency. Patch it in with ``patch.object(module, "s3", FakeS3())``.
 
 from __future__ import annotations
 
+import hashlib
 import io
 from datetime import UTC, datetime, timedelta
 
@@ -57,6 +58,7 @@ class FakeS3:
         return {
             "LastModified": self.modified[(Bucket, Key)],
             "ContentLength": len(self.objects[(Bucket, Key)]),
+            "ETag": f'"{hashlib.md5(self.objects[(Bucket, Key)]).hexdigest()}"',
         }
 
     def delete_object(self, Bucket, Key):
@@ -71,7 +73,11 @@ class FakeS3:
         class _Paginator:
             def paginate(self, Bucket, Prefix=""):
                 contents = [
-                    {"Key": k, "Size": len(store.objects[(Bucket, k)])}
+                    {
+                        "Key": k,
+                        "Size": len(store.objects[(Bucket, k)]),
+                        "LastModified": store.modified[(Bucket, k)],
+                    }
                     for k in store.keys(Bucket, Prefix)
                 ]
                 yield {"Contents": contents}

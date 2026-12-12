@@ -34,101 +34,60 @@ Python module invocation:
 `extract`/`embed`/`load` `exec` the module (replacing PID 1). `full` runs them as
 sequential commands in one task. The container hard-codes
 `CONFIG=/app/tools/ingestion/config/ingest_config.yaml`. Env vars map to CLI
-flags via `${VAR:+--flag}` expansion: `SOURCE_FILTER`, `FORCE`, `SMART`,
-`RECLASSIFY`, `START_PHASE`, `STOP_AFTER_PHASE`, `MAX_WORKERS`, `CACHE_PREFIX`
-(`--cache-prefix`, staging runs), `GRAPH_ID` (`--graph-id`, blue/green override only),
-`ALIASES` / `ALIASES_ONLY` (extract alias generation / alias-only backfill) and
-`EMBED_INPUT` (`--embed-input plain|enriched`).
+flags via `${VAR:+--flag}` expansion: `SOURCE_FILTER` (a doc-id prefix, or several
+comma-separated), `FORCE`, `RECLASSIFY`, `START_PHASE`, `STOP_AFTER_PHASE`,
+`MAX_WORKERS`, `CACHE_PREFIX` (`--cache-prefix`, staging runs), `GRAPH_ID`
+(`--graph-id`, blue/green override only), `ALIASES` / `ALIASES_ONLY` (extract alias
+generation / alias-only backfill), `EMBED_INPUT` (`--embed-input plain|enriched`) and
+`ALLOW_MASS_DELETE` (lift the retired-document safety limit).
 
-> `run_fargate.sh` only launches `extract | embed | load`. `full` exists in the
-> container but has no wrapper script — to use it you'd craft the `run-task`
-> override by hand. `run_full_ingest.sh` instead runs three separate tasks (see
-> below).
+Extract and embed process only new and changed documents unless `FORCE` is set. Both
+exit 3 when some documents failed and the rest were processed, and 1 on a crash.
 
 ## Prerequisites
 
 1. **CDK stack deployed** — `IngestionStack` creates the ECS cluster, task
    definition, ECR repo, VPC, and IAM roles.
-2. **Docker image pushed** — the ingestion container image must be in ECR before
-   you can run tasks.
+2. **Docker image pushed** — `tools/ingestion/docker/build_and_push.sh`.
 
-## First-time Setup
+## Building the image
 
-After deploying the CDK stack, build and push the image:
+`build_and_push.sh` reads `IngestionRepositoryUri` from the root stack's outputs,
+builds `--platform linux/amd64` from the repo root (the Dockerfile `COPY`s `tools/...`
+paths), and pushes two tags: `latest` (what the task definition runs) and
+`git-<commit>`. It refuses to build while `tools/ingestion/` has uncommitted changes, so
+the tag always names the code inside. `bun run refresh` compares that tag with the
+checkout and refuses to start when `tools/ingestion/` has changed since.
 
-```bash
-cd tools/ingestion/docker
-./build_and_push.sh
-```
+## Running ingestion
 
-`build_and_push.sh` reads the `EcrRepositoryUri` from the deployed stack's
-CloudFormation outputs (it errors if the stack isn't deployed), builds
-`--platform linux/amd64` from the **repo root** (the Dockerfile `COPY`s
-`tools/...` paths), and pushes the `:latest` tag. Defaults: AWS profile from
-`$AWS_PROFILE` (else the CLI `default` profile), region `us-east-1`, stack
-`WisconsinBotGraphRAG`.
+`bun run refresh` (`tools/ingestion/refresh.py`) launches the tasks, streams their logs,
+and waits for each; see [Updating the knowledge base](update-knowledge-base.md). It
+reads the cluster, task definition, subnets, security group and repository from the
+root stack's `Ingestion*` outputs.
 
-## Running Ingestion
-
-### Single Phase — `run_fargate.sh`
+To run a single phase with specific options:
 
 ```bash
-# Run just the extract phase
-./tools/ingestion/scripts/run_fargate.sh extract
-
-# Extract only WPAM documents, forcing re-extraction
-./tools/ingestion/scripts/run_fargate.sh extract --source-filter wpam- --force
-
-# Run load starting from sub-phase 5
-./tools/ingestion/scripts/run_fargate.sh load --start-phase 5
+bun run refresh phase extract --source-filter wpam- --force
+bun run refresh phase load --start-phase 5 --stop-after-phase 8
+bun run refresh phase --help
 ```
-
-`run_fargate.sh` resolves the cluster and task-definition ARNs from the stack's
-CloudFormation outputs (`IngestionClusterArn` / `IngestionTaskDefinitionArn`) —
-it does **not** hard-code names — then calls `aws ecs run-task --launch-type
-FARGATE` with `assignPublicIp: ENABLED`. It is **fire-and-forget**: it prints the
-task ARN plus the `aws logs tail` and `aws ecs describe-tasks` commands for you to
-monitor, then exits. It does not poll.
-
-### Full Pipeline — `run_full_ingest.sh`
-
-```bash
-# Run all three phases sequentially
-./tools/ingestion/scripts/run_full_ingest.sh
-
-# Full pipeline for a specific source
-./tools/ingestion/scripts/run_full_ingest.sh --source-filter wpam- --force
-```
-
-`run_full_ingest.sh` orchestrates **three separate Fargate tasks** (extract,
-then embed, then load — not the container's `full` mode). For each phase it calls
-`run_fargate.sh`, polls `describe-tasks` every 15 s until the task reaches
-`STOPPED`, checks `containers[0].exitCode`, and only proceeds to the next phase on
-exit code 0. Any non-zero exit prints the error plus a log-tail command and stops
-the run. It forwards all CLI args verbatim to every phase.
-
-### Options
-
-`run_fargate.sh` parses a fixed option list (an unknown flag is an error, not a
-pass-through):
 
 | Option | Phases | Description |
 |--------|--------|-------------|
-| `--source-filter <prefix>` | all | Only process doc IDs matching this prefix (e.g. `wpam-`) |
-| `--force` | extract, embed | Ignore cache, re-process everything |
-| `--smart` | extract, embed | Only re-process docs whose upstream artifact is newer than its cache |
-| `--reclassify` | extract | Force LLM reclassification even if the classification cache is warm |
-| `--aliases` | extract | Generate chunk aliases (document expansion); also on by default via `ingest_config.yaml` |
+| `--doc <id>` (repeatable) | all | Only these doc ids |
+| `--source-filter <prefix>` | all | Only doc ids starting with this prefix (e.g. `wpam-`) |
+| `--force` | extract, embed | Re-process even if unchanged |
+| `--reclassify` | extract | Redo the LLM classification even if cached |
 | `--aliases-only` | extract | Skip extraction; backfill aliases onto existing `extracted/` JSONs |
-| `--embed-input <mode>` | embed | `plain` or `enriched` (default comes from `alias_enrichment.embed_input`) |
+| `--embed-input <mode>` | embed | `plain` or `enriched` (default from `alias_enrichment.embed_input`) |
 | `--max-workers <N>` | extract, embed | Override concurrency |
-| `--start-phase <N>` | load | Resume from load sub-phase N (**1–10**) |
-| `--stop-after-phase <N>` | load | Stop after sub-phase N completes |
+| `--start-phase <N>` / `--stop-after-phase <N>` | load | Run a range of load sub-phases (1–10) |
 | `--cache-prefix <p>` | all | Namespace every work-bucket key (e.g. `staging/`) so a staging run never touches production caches |
-| `--graph-id <id>` | load | **Blue/green only.** A routine load needs this flag omitted — the task definition sets `NEPTUNE_GRAPH_ID` from the `neptuneGraphId` pin in `infra/cdk.json` and `load.py` defaults to it. A non-pinned graph also needs its ARN added to the task role first (see [`infra/README.md`](../infra/README.md)). |
-
-The script warns and pauses 10 s if you pass `--cache-prefix` to `load` **without**
-`--graph-id`, because that would push staging embeddings into the production graph.
+| `--graph-id <id>` | load | **Blue/green only.** The task role must be granted the graph first (see [`infra/README.md`](../infra/README.md)). |
+| `--allow-mass-delete` | all | Allow removing more retired documents than the safety limit |
+| `--now` | load | Allow a full load during business hours |
 
 > **Concurrency defaults are pinned by the task def.** `extract.py` defaults to
 > `--max-workers 3` and `embed.py` to `5`, but the CDK task definition always sets
@@ -180,18 +139,10 @@ aws ecs describe-tasks \
 
 ## Updating the Image
 
-After changing any ingestion code (`extract.py`, `embed.py`, `load.py`,
-anything under `chunking/`, or `docker/requirements.txt`):
-
-```bash
-cd tools/ingestion/docker
-./build_and_push.sh
-```
-
-The next `run-task` call pulls the updated `:latest` image automatically. No CDK
-deploy needed for code-only changes. **Forgetting to rebuild is the #1 cause of
-"my fix didn't take effect on Fargate"** — the task runs the ECR image, never your
-local filesystem.
+After changing any ingestion code (`extract.py`, `embed.py`, `load.py`, anything under
+`chunking/`, or `docker/requirements.txt`), commit and run
+`tools/ingestion/docker/build_and_push.sh`. No CDK deploy is needed for code-only
+changes. The task runs the ECR image, never your local files.
 
 ## Resource Sizing
 
@@ -222,11 +173,9 @@ running.
 - **CloudWatch Log Group** — `/ecs/wis-dor-ingestion`, `ONE_MONTH` (30-day) retention
 - **Security Group** — outbound-only (`allowAllOutbound: true`, no ingress)
 
-The parent stack (`infra/stacks/stack.ts`) re-exports the cluster and
-task-definition ARNs as top-level outputs (`IngestionClusterArn`,
-`IngestionTaskDefinitionArn`); subnet IDs, security-group ID, and the ECR URI come
-from the nested stack's own outputs. The run scripts discover all of these via
-`describe-stacks` — nothing is typed literally.
+The root stack (`infra/stacks/stack.ts`) exports the cluster, task definition,
+subnets, security group and ECR repository as `Ingestion*` outputs, which the refresh
+CLI and the image build read; nothing is typed literally.
 
 ## Differences from Local Execution
 
@@ -237,7 +186,7 @@ from the nested stack's own outputs. The run scripts discover all of these via
 | `state_laws_dir` | Read only for case law: page-header section refs from local statute PDFs under `docs/state-laws/`, which is not in the repo | Absent on Fargate too, so those refs fall back to chapter level; the main source of case-law statute refs is the opinion-text regex (`_extract_statute_refs_from_text`) |
 | Textract staging | `TEXTRACT_STAGING_BUCKET`, unset by default | Not set on the task def — so the Textract fallback is **skipped** and the PyMuPDF result is kept |
 | Logs | Terminal stdout | CloudWatch `/ecs/wis-dor-ingestion` |
-| Failure recovery | Restart manually | Re-run the same command; caching skips completed work |
+| Failure recovery | Restart manually | Re-run the same command; only unfinished documents are processed again |
 
 ## Troubleshooting
 
@@ -264,4 +213,4 @@ the graph to 128 m-NCU for a full re-ingestion, then back down to 32 afterward; 
 is rejected by the service even on a fresh graph.
 
 **Image not found error:**
-Run `./build_and_push.sh` to push the latest code to ECR.
+Run `tools/ingestion/docker/build_and_push.sh` to push the latest code to ECR.

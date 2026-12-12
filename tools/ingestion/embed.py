@@ -2,6 +2,10 @@
 Embed: embed every chunk with Amazon Titan Embed v2 (pipeline step 2 of 3:
 extract → embed → load).
 
+Embeds documents whose extraction is newer than their embedding (all of them
+with --force), removes embeddings of documents that no longer have an
+extraction, and exits non-zero if any document failed.
+
 Usage:
     python -m tools.ingestion.embed \
         --work-bucket <work-bucket> \
@@ -25,6 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
 # The enrichment policy lives in lib/aliases.py so extract.py (which GENERATES
 # aliases) and this module (which USES them) apply exactly the same rules.
 # Re-exported here under their historical names.
+from tools.ingestion.lib import corpus
 from tools.ingestion.lib.aliases import (
     ENRICH_EXCLUDE_DOC_TYPES,
     ENRICH_EXCLUDE_HEADING_PATTERNS,  # noqa: F401 — re-exported for callers/tests
@@ -204,7 +209,7 @@ def try_metadata_refresh(
     embed_input: str = "plain",
     exclude_doc_types=ENRICH_EXCLUDE_DOC_TYPES,
 ) -> dict | None:
-    """Metadata-only refresh for ``--smart``: reuse existing vectors when nothing
+    """Metadata-only refresh for changed docs: reuse existing vectors when nothing
     that feeds Titan changed.
 
     Returns a new embedded doc (the EXTRACTED doc — fresh title/summary/citation/
@@ -219,7 +224,7 @@ def try_metadata_refresh(
 
     Rationale: ``embedded/{doc_id}.json`` is only rewritten on re-embed, so
     extract-time metadata fixes never propagated and the graph regressed on
-    case-law titles 4x. This lets ``embed --smart`` flush those fixes for the
+    case-law titles 4x. This lets a routine embed flush those fixes for the
     price of two S3 calls per doc instead of a Titan call per chunk.
     """
     if not embedded:
@@ -274,9 +279,9 @@ def refresh_metadata_only(
 
     def _fetch_embedded(doc: dict) -> dict | None:
         try:
-            body = s3.get_object(
-                Bucket=work_bucket, Key=embedded_key(doc["doc_id"], cache_prefix)
-            )["Body"].read()
+            body = s3.get_object(Bucket=work_bucket, Key=embedded_key(doc["doc_id"], cache_prefix))[
+                "Body"
+            ].read()
         except Exception as e:  # noqa: BLE001 — missing embedded copy → full embed
             if "NoSuchKey" in type(e).__name__ or "NoSuchKey" in str(e) or "404" in str(e):
                 return None
@@ -306,18 +311,22 @@ def refresh_metadata_only(
     return remaining, refreshed_count
 
 
-def list_already_embedded(bucket: str, cache_prefix: str = "") -> set[str]:
-    """Return set of doc_ids that already have embedding output in the work bucket."""
-    embedded = set()
-    prefix = f"{cache_prefix}embedded/"
+def list_times(bucket: str, prefix: str) -> dict:
+    """Return {doc_id: LastModified} for every ``{prefix}{doc_id}.json``."""
+    times = {}
+    manifest = f"{prefix}manifest.json"
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
-            if key.endswith(".json"):
-                doc_id = key.removeprefix(prefix).removesuffix(".json")
-                embedded.add(doc_id)
-    return embedded
+            if key.endswith(".json") and key != manifest:
+                times[key.removeprefix(prefix).removesuffix(".json")] = obj["LastModified"]
+    return times
+
+
+def list_already_embedded(bucket: str, cache_prefix: str = "") -> set[str]:
+    """Return set of doc_ids that already have embedding output in the work bucket."""
+    return set(list_times(bucket, f"{cache_prefix}embedded/"))
 
 
 def main():
@@ -340,22 +349,25 @@ def main():
         "Falls back to config alias_enrichment.embed_input, then 'plain'.",
     )
     parser.add_argument(
-        "--force", action="store_true", help="Re-embed all documents, ignoring cache"
+        "--force",
+        action="store_true",
+        help="Re-embed every selected document. By default only documents whose extraction "
+        "is newer than their embedding are processed.",
     )
     parser.add_argument(
-        "--smart",
+        "--allow-mass-delete",
         action="store_true",
-        help="Only re-embed docs whose extraction is newer than embedding cache",
+        help="Allow removing more stale embeddings than the safety limit.",
     )
     parser.add_argument(
         "--source-filter",
         default="",
-        help="Only embed doc_ids matching this prefix (e.g., 'wpam-' to re-embed WPAM only).",
+        help="Only embed doc_ids starting with this prefix, or one of several comma-separated prefixes (e.g., 'wpam-' to re-embed WPAM only).",
     )
     parser.add_argument(
         "--no-metadata-refresh",
         action="store_true",
-        help="With --smart: always re-embed stale docs, even when only document metadata "
+        help="Always re-embed changed docs, even when only document metadata "
         "changed (default reuses the existing vectors when every chunk's embed input is "
         "byte-identical and just rewrites embedded/ with the fresh metadata).",
     )
@@ -386,48 +398,40 @@ def main():
 
     if args.source_filter:
         before = len(docs)
-        docs = [d for d in docs if d["doc_id"].startswith(args.source_filter)]
+        docs = [d for d in docs if corpus.matches_filter(d["doc_id"], args.source_filter)]
         logger.info(f"Source filter '{args.source_filter}': {before} → {len(docs)} documents")
 
-    if args.force:
-        pass
-    elif args.smart:
-        from botocore.exceptions import ClientError
+    losers = corpus.load_dedup_losers(s3, args.work_bucket, cache_prefix)
+    if losers:
+        before = len(docs)
+        docs = [d for d in docs if d["doc_id"] not in losers]
+        logger.info(f"Skipping {before - len(docs)} dedup losers")
 
-        stale = []
-        for doc in docs:
-            doc_id = doc["doc_id"]
-            ext_key = extracted_key(doc_id, cache_prefix)
-            emb_key = embedded_key(doc_id, cache_prefix)
-            try:
-                ext_head = s3.head_object(Bucket=args.work_bucket, Key=ext_key)
-                emb_head = s3.head_object(Bucket=args.work_bucket, Key=emb_key)
-                if ext_head["LastModified"] > emb_head["LastModified"]:
-                    stale.append(doc)
-            except ClientError:
-                stale.append(doc)
-        logger.info(f"Smart mode: {len(stale)}/{len(docs)} documents have stale embeddings")
+    if not args.force:
+        ext_times = list_times(args.work_bucket, f"{cache_prefix}extracted/")
+        emb_times = list_times(args.work_bucket, f"{cache_prefix}embedded/")
+        stale = [
+            d
+            for d in docs
+            if d["doc_id"] not in emb_times
+            or ext_times.get(d["doc_id"], emb_times[d["doc_id"]]) > emb_times[d["doc_id"]]
+        ]
+        logger.info(f"{len(stale)} of {len(docs)} documents have new or changed extractions")
         if not args.no_metadata_refresh:
             stale, metadata_refreshed = refresh_metadata_only(
                 args.work_bucket, cache_prefix, stale, embed_input, exclude_doc_types
             )
             logger.info(
-                f"Smart mode: metadata_refreshed={metadata_refreshed} (vectors reused, no Titan "
+                f"metadata_refreshed={metadata_refreshed} (vectors reused, no Titan "
                 f"calls); {len(stale)} documents still need a full re-embed"
             )
         docs = stale
-    else:
-        already_done = list_already_embedded(args.work_bucket, cache_prefix)
-        before = len(docs)
-        docs = [d for d in docs if d["doc_id"] not in already_done]
-        logger.info(
-            f"Skipping {before - len(docs)} already-embedded documents, {len(docs)} remaining"
-        )
 
     total_chunks = sum(len(d.get("chunks", [])) for d in docs)
     logger.info(f"Total chunks to embed: {total_chunks}")
 
     embedded_count = 0
+    failed: list[str] = []
     with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
         futures = {
             executor.submit(
@@ -455,22 +459,33 @@ def main():
 
             except Exception as e:
                 logger.error(f"FAILED embedding {doc_id}: {e}", exc_info=True)
+                failed.append(doc_id)
 
     logger.info(f"Embedding complete: {embedded_count}/{total_chunks} chunks embedded")
 
     # GC: delete embedded files not present in the extracted set.
     # The extracted/ prefix is the authoritative document set; anything in
     # embedded/ that doesn't have a matching extracted/ record is stale.
-    extracted_ids = {d["doc_id"] for d in load_extracted_docs(args.work_bucket, cache_prefix)}
+    extracted_ids = set(list_times(args.work_bucket, f"{cache_prefix}extracted/"))
     embedded_ids = list_already_embedded(args.work_bucket, cache_prefix)
     stale_ids = embedded_ids - extracted_ids
     if stale_ids:
+        corpus.check_deletion(
+            "embedded documents",
+            len(stale_ids),
+            len(embedded_ids),
+            allow_mass_delete=args.allow_mass_delete,
+        )
         logger.info(f"GC: removing {len(stale_ids)} stale embedded files (not in extracted set)")
         for doc_id in sorted(stale_ids):
             s3.delete_object(Bucket=args.work_bucket, Key=embedded_key(doc_id, cache_prefix))
         logger.info(f"GC: deleted {len(stale_ids)} stale embedded files")
     else:
         logger.info("GC: no stale embedded files found")
+
+    if failed:
+        logger.error(f"FAILED ({len(failed)}): {sorted(failed)}")
+        sys.exit(corpus.EXIT_SOME_FAILED)
 
 
 if __name__ == "__main__":

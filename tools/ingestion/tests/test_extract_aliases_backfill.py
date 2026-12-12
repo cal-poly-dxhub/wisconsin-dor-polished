@@ -302,7 +302,7 @@ def test_backfill_skips_excluded_doc_without_rewriting_it():
 
     assert gen.call_count == 0
     assert out["doc_id"] == "case-law-x"
-    assert fake.puts == []  # no rewrite → no needless re-embed under --smart
+    assert fake.puts == []  # no rewrite → no needless re-embed
     assert ctx.totals["skipped_policy"] == 3
 
 

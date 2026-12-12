@@ -39,6 +39,8 @@ import re
 import boto3
 import openpyxl
 
+from tools.stack_setup import stack_bucket
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("extract_worksheets")
 
@@ -190,10 +192,15 @@ def extract_workbook(data: bytes, worksheet_id: str, meta: dict) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--raw-bucket", help="S3 raw bucket: download xlsx from and upload JSON to")
+    ap.add_argument(
+        "--raw-bucket",
+        help="raw bucket to read .xlsx from and write JSON to (default: the stack's)",
+    )
     ap.add_argument("--local-dir", help="Read .xlsx from this local dir instead of S3")
     ap.add_argument("--out-dir", help="Write JSON here instead of uploading to S3")
     args = ap.parse_args()
+    if not args.raw_bucket and not (args.local_dir and args.out_dir):
+        args.raw_bucket = stack_bucket("GraphRAGRawBucketName")
 
     s3 = boto3.client("s3", region_name=REGION) if (args.raw_bucket) else None
 

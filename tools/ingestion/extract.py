@@ -2,8 +2,10 @@
 Extract: document extraction + LLM classification (pipeline step 1 of 3:
 extract → embed → load).
 
-Pulls files from S3 raw bucket, routes each to appropriate parser,
-classifies via LLM, normalizes IDs, deduplicates.
+Pulls new and changed files from the raw bucket (all of them with --force),
+routes each to the right parser, classifies via LLM and writes the extraction
+cache. Caches of documents no longer in the raw bucket are removed, and the run
+exits non-zero if any document failed.
 
 Usage:
     python -m tools.ingestion.extract \
@@ -33,6 +35,7 @@ from tools.ingestion.chunking.case_law import select_and_chunk
 from tools.ingestion.chunking.pdfChunker import process_pdf_from_s3
 from tools.ingestion.ingest_case_law import _case_name_from_url, _reporter_for_slug
 from tools.ingestion.lib import aliases as alias_lib
+from tools.ingestion.lib import corpus
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -174,9 +177,7 @@ def _derive_case_statute_refs(citing_statutes: list[dict]) -> list[str]:
     return sorted(refs)
 
 
-_CASE_LAW_SUMMARY_MODEL = os.environ.get(
-    "CASE_LAW_SUMMARY_MODEL", "us.amazon.nova-2-lite-v1:0"
-)
+_CASE_LAW_SUMMARY_MODEL = os.environ.get("CASE_LAW_SUMMARY_MODEL", "us.amazon.nova-2-lite-v1:0")
 
 _CASE_LAW_SUMMARY_PROMPT = (
     "Read the following Wisconsin court opinion and write a 2-3 sentence summary "
@@ -225,7 +226,7 @@ def _summarize_opinion(text: str) -> str:
     # Strip header: everything before the first paragraph marker
     m = re.search(r"¶\s*1", text)
     if m:
-        text = text[m.start():]
+        text = text[m.start() :]
     prompt = _CASE_LAW_SUMMARY_PROMPT.format(text=text)
     try:
         resp = bedrock.converse(
@@ -234,9 +235,7 @@ def _summarize_opinion(text: str) -> str:
             inferenceConfig={"maxTokens": 300, "temperature": 0.0},
         )
         return " ".join(
-            b.get("text", "").strip()
-            for b in resp["output"]["message"]["content"]
-            if b.get("text")
+            b.get("text", "").strip() for b in resp["output"]["message"]["content"] if b.get("text")
         ).strip()
     except Exception as exc:
         logger.warning(f"Case-law summary failed: {exc}")
@@ -413,6 +412,9 @@ def get_metadata(bucket: str, key: str) -> dict:
 def list_documents(bucket: str, prefix: str) -> list[dict]:
     """List all documents in the raw bucket, grouped by doc_id.
 
+    Each entry carries ``last_modified``: the later of the content file's and its
+    ``.metadata.json`` sidecar's timestamps.
+
     Layout:
       - Folder-per-doc:  raw/{doc_id}/{doc_id}.ext  (statutes, wpam, etc.)
       - Case law:        raw/case-law/{reporter}/{slug}.ext  → doc_id = "case-law-{slug}"
@@ -421,11 +423,13 @@ def list_documents(bucket: str, prefix: str) -> list[dict]:
     ``.json`` "no text" stub for the same slug, whatever order S3 lists them in.
     """
     docs = {}
+    sidecar_times = {}
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
             if key.endswith(".metadata.json"):
+                sidecar_times[key.removesuffix(".metadata.json")] = obj["LastModified"]
                 continue
             parts = key.replace(prefix, "").split("/")
             if len(parts) == 3 and parts[0] == "case-law":
@@ -435,10 +439,20 @@ def list_documents(bucket: str, prefix: str) -> list[dict]:
                 doc_id = parts[0]
             else:
                 continue
-            candidate = {"doc_id": doc_id, "key": key, "size": obj["Size"]}
+            candidate = {
+                "doc_id": doc_id,
+                "key": key,
+                "size": obj["Size"],
+                "last_modified": obj["LastModified"],
+            }
             current = docs.get(doc_id)
             if current is None or (_is_stub_key(current["key"]) and not _is_stub_key(key)):
                 docs[doc_id] = candidate
+    # A changed sidecar (e.g. a manifest title override) also makes the doc changed.
+    for doc in docs.values():
+        sidecar = sidecar_times.get(doc["key"])
+        if sidecar and sidecar > doc["last_modified"]:
+            doc["last_modified"] = sidecar
     return list(docs.values())
 
 
@@ -469,6 +483,7 @@ def aliases_key(doc_id: str, cache_prefix: str = "") -> str:
 
 
 def manifest_key(cache_prefix: str = "") -> str:
+    # Older runs wrote a run manifest here. Nothing reads it; listings skip it.
     return f"{cache_prefix}extracted/manifest.json"
 
 
@@ -776,7 +791,7 @@ def backfill_aliases_for_doc(
     Reads ``{prefix}extracted/{doc_id}.json`` (seeding from the unprefixed
     ``extracted/`` when the prefixed copy is absent), generates missing
     aliases, and rewrites the extracted file — which bumps its LastModified so
-    ``embed --smart`` picks it up. Docs already fully enriched are left
+    the next embed picks it up. Docs already fully enriched are left
     untouched unless ``force``.
     """
     prefixed = extracted_key(doc_id, ctx.cache_prefix)
@@ -919,22 +934,12 @@ def process_document(
 
     except Exception as e:
         logger.error(f"  FAILED {doc_id}: {e}", exc_info=True)
-        return None
+        raise
 
 
-def deduplicate(documents: list[dict]) -> list[dict]:
-    """Deduplicate by doc_id, keeping the version with longest text."""
-    by_id = {}
-    for doc in documents:
-        did = doc["doc_id"]
-        if did not in by_id or len(doc.get("full_text", "")) > len(by_id[did].get("full_text", "")):
-            by_id[did] = doc
-    return list(by_id.values())
-
-
-def list_already_extracted(bucket: str, cache_prefix: str = "") -> set[str]:
-    """Return set of doc_ids that already have extraction output in the work bucket."""
-    extracted = set()
+def list_extracted_times(bucket: str, cache_prefix: str = "") -> dict:
+    """Return {doc_id: LastModified} for every extraction output in the work bucket."""
+    extracted = {}
     prefix = f"{cache_prefix}extracted/"
     manifest = manifest_key(cache_prefix)
     paginator = s3.get_paginator("list_objects_v2")
@@ -943,8 +948,48 @@ def list_already_extracted(bucket: str, cache_prefix: str = "") -> set[str]:
             key = obj["Key"]
             if key.endswith(".json") and key != manifest:
                 doc_id = key.removeprefix(prefix).removesuffix(".json")
-                extracted.add(doc_id)
+                extracted[doc_id] = obj["LastModified"]
     return extracted
+
+
+def list_already_extracted(bucket: str, cache_prefix: str = "") -> set[str]:
+    """Return set of doc_ids that already have extraction output in the work bucket."""
+    return set(list_extracted_times(bucket, cache_prefix))
+
+
+def select_changed(docs: list[dict], extracted_times: dict) -> list[dict]:
+    """Docs that are new, or whose raw file is newer than their extraction output."""
+    return [
+        d
+        for d in docs
+        if d["doc_id"] not in extracted_times or d["last_modified"] > extracted_times[d["doc_id"]]
+    ]
+
+
+def remove_retired(
+    work_bucket: str,
+    raw_doc_ids: set[str],
+    extracted_ids: set[str],
+    cache_prefix: str = "",
+    *,
+    allow_mass_delete: bool = False,
+) -> list[str]:
+    """Delete the extract caches of documents that are no longer in the raw bucket."""
+    retired = sorted(extracted_ids - raw_doc_ids)
+    if not retired:
+        return []
+    corpus.check_deletion(
+        "extracted documents", len(retired), len(extracted_ids), allow_mass_delete=allow_mass_delete
+    )
+    for doc_id in retired:
+        for key in (
+            extracted_key(doc_id, cache_prefix),
+            classified_key(doc_id, cache_prefix),
+            aliases_key(doc_id, cache_prefix),
+        ):
+            s3.delete_object(Bucket=work_bucket, Key=key)
+    logger.info(f"Removed extract caches of {len(retired)} retired documents: {retired}")
+    return retired
 
 
 def run_aliases_only(args, config: dict) -> None:
@@ -965,7 +1010,7 @@ def run_aliases_only(args, config: dict) -> None:
     )
     if args.source_filter:
         before = len(doc_ids_sorted)
-        doc_ids_sorted = [d for d in doc_ids_sorted if d.startswith(args.source_filter)]
+        doc_ids_sorted = [d for d in doc_ids_sorted if corpus.matches_filter(d, args.source_filter)]
         logger.info(
             f"Source filter '{args.source_filter}': {before} → {len(doc_ids_sorted)} documents"
         )
@@ -1000,7 +1045,7 @@ def main():
     parser.add_argument(
         "--cache-prefix",
         default="",
-        help="Prefix for every work-bucket key (classified/, extracted/, aliases/, manifest). "
+        help="Prefix for every work-bucket key (classified/, extracted/, aliases/). "
         "e.g. 'staging/' writes s3://work-bucket/staging/extracted/... and leaves production untouched.",
     )
     parser.add_argument(
@@ -1020,16 +1065,19 @@ def main():
         "--aliases-only",
         action="store_true",
         help="Skip extraction; backfill aliases onto EXISTING extracted JSONs and rewrite them "
-        "(bumps LastModified so `embed --smart` re-embeds). With --cache-prefix, seeds from "
+        "(bumps LastModified so the next embed re-embeds). With --cache-prefix, seeds from "
         "the unprefixed extracted/ when the prefixed copy is absent.",
     )
     parser.add_argument(
-        "--force", action="store_true", help="Re-extract all documents, ignoring cache"
+        "--force",
+        action="store_true",
+        help="Re-extract every selected document. By default only new documents and documents "
+        "whose raw file changed since their last extraction are processed.",
     )
     parser.add_argument(
-        "--smart",
+        "--allow-mass-delete",
         action="store_true",
-        help="Only re-extract documents whose raw file is newer than their extraction cache.",
+        help="Allow removing the caches of more retired documents than the safety limit.",
     )
     parser.add_argument(
         "--reclassify",
@@ -1040,7 +1088,7 @@ def main():
     parser.add_argument(
         "--source-filter",
         default="",
-        help="Only process doc_ids matching this prefix (e.g., 'wpam-' to re-extract WPAM only).",
+        help="Only process doc_ids starting with this prefix, or one of several comma-separated prefixes (e.g., 'wpam-' to re-extract WPAM only).",
     )
     args = parser.parse_args()
 
@@ -1057,6 +1105,7 @@ def main():
         logger.info(f"Cache prefix: '{args.cache_prefix}' (work-bucket keys are namespaced)")
 
     docs = list_documents(args.raw_bucket, "raw/")
+    raw_doc_ids = {d["doc_id"] for d in docs}
     logger.info(f"Found {len(docs)} documents in raw bucket")
 
     # Alias policy is built over the FULL raw listing (before --source-filter)
@@ -1079,37 +1128,22 @@ def main():
 
     if args.source_filter:
         before = len(docs)
-        docs = [d for d in docs if d["doc_id"].startswith(args.source_filter)]
+        docs = [d for d in docs if corpus.matches_filter(d["doc_id"], args.source_filter)]
         logger.info(f"Source filter '{args.source_filter}': {before} → {len(docs)} documents")
 
-    if args.force:
-        pass  # Re-extract everything
-    elif args.smart:
-        # Only re-extract docs whose raw file is newer than extraction cache
-        from botocore.exceptions import ClientError
-
-        stale = []
-        for doc in docs:
-            doc_id = doc["doc_id"]
-            ext_key = extracted_key(doc_id, args.cache_prefix)
-            try:
-                raw_head = s3.head_object(Bucket=args.raw_bucket, Key=doc["key"])
-                ext_head = s3.head_object(Bucket=args.work_bucket, Key=ext_key)
-                if raw_head["LastModified"] > ext_head["LastModified"]:
-                    stale.append(doc)
-            except ClientError:
-                stale.append(doc)  # No extraction cache yet — needs processing
-        logger.info(f"Smart mode: {len(stale)}/{len(docs)} documents have stale extractions")
-        docs = stale
-    else:
-        already_done = list_already_extracted(args.work_bucket, args.cache_prefix)
+    losers = corpus.load_dedup_losers(s3, args.work_bucket, args.cache_prefix)
+    if losers:
         before = len(docs)
-        docs = [d for d in docs if d["doc_id"] not in already_done]
-        logger.info(
-            f"Skipping {before - len(docs)} already-extracted documents, {len(docs)} remaining"
-        )
+        docs = [d for d in docs if d["doc_id"] not in losers]
+        logger.info(f"Skipping {before - len(docs)} dedup losers")
 
-    results = []
+    if not args.force:
+        before = len(docs)
+        docs = select_changed(docs, list_extracted_times(args.work_bucket, args.cache_prefix))
+        logger.info(f"{len(docs)} of {before} documents are new or changed")
+
+    failed = []
+    extracted = 0
     with ThreadPoolExecutor(max_workers=args.max_workers) as executor:
         futures = {
             executor.submit(
@@ -1126,21 +1160,27 @@ def main():
             for doc in docs
         }
         for future in as_completed(futures):
-            result = future.result()
-            if result:
-                results.append(result)
+            try:
+                if future.result():
+                    extracted += 1
+            except Exception:
+                failed.append(futures[future]["doc_id"])
 
-    results = deduplicate(results)
-    logger.info(f"Extraction complete: {len(results)} documents after dedup")
+    logger.info(f"Extraction complete: {extracted} extracted, {len(failed)} failed")
     if alias_ctx.enabled:
         alias_ctx.log_totals()
 
-    manifest = [
-        {k: v for k, v in doc.items() if k not in ("full_text", "chunks")} for doc in results
-    ]
-    mkey = manifest_key(args.cache_prefix)
-    _put_json(args.work_bucket, mkey, manifest, indent=2)
-    logger.info(f"Manifest saved to s3://{args.work_bucket}/{mkey}")
+    remove_retired(
+        args.work_bucket,
+        raw_doc_ids,
+        list_already_extracted(args.work_bucket, args.cache_prefix),
+        args.cache_prefix,
+        allow_mass_delete=args.allow_mass_delete,
+    )
+
+    if failed:
+        logger.error(f"FAILED ({len(failed)}): {sorted(failed)}")
+        sys.exit(corpus.EXIT_SOME_FAILED)
 
 
 if __name__ == "__main__":

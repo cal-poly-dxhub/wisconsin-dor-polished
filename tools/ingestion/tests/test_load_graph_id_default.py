@@ -1,7 +1,7 @@
 """`load.py` must target the pinned graph when --graph-id is omitted.
 
 The Fargate task definition carries NEPTUNE_GRAPH_ID (from the `neptuneGraphId`
-CDK context), so `run_fargate.sh load` with no flags lands on the same graph the
+CDK context), so a load with no flags lands on the same graph the
 retrieval Lambda queries. --graph-id stays as the blue/green opt-out.
 """
 

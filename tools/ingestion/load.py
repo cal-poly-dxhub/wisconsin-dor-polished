@@ -11,7 +11,7 @@ Implements 10 sequential sub-phases:
 6. Case Law CITES (Statute→CaseLaw reverse edges)
 7. Stub resolution (DEFINED_BY edges from stubs to statute chunks)
 8. Vector upserts
-9. Orphan cleanup
+9. Orphan cleanup (orphan stubs, retired documents, dedup losers)
 10. Integrity checks (doubled case-law titles → non-zero exit; orphan chunks logged)
 
 Document-level metadata (title, summary, citation, ...) is overlaid from
@@ -39,6 +39,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import boto3
 import yaml
+
+from tools.ingestion.lib import corpus
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -127,26 +129,8 @@ _EMBEDDING_KEYS: frozenset[str] = frozenset({"chunks", "embed_input_mode"})
 assert not _EMBEDDING_KEYS & set(DOC_METADATA_KEYS)
 
 
-def losers_key(cache_prefix: str = "") -> str:
-    """Where ``ops/purge_dedup_losers.py`` records doc_ids that must never load."""
-    return f"{cache_prefix}dedup/losers.json"
-
-
 def load_dedup_losers(work_bucket: str, cache_prefix: str = "") -> set[str]:
-    """Return the set of loser doc_ids recorded by the dedup purge, if any.
-
-    The file is ``{"losers": {doc_id: {...}}}`` (or a bare list of ids). A
-    missing file means no losers — the pre-purge world.
-    """
-    try:
-        body = s3.get_object(Bucket=work_bucket, Key=losers_key(cache_prefix))["Body"].read()
-    except Exception as e:  # noqa: BLE001 — NoSuchKey shapes differ across clients/fakes
-        if "NoSuchKey" in type(e).__name__ or "NoSuchKey" in str(e) or "404" in str(e):
-            return set()
-        raise
-    data = json.loads(body)
-    losers = data.get("losers", data) if isinstance(data, dict) else data
-    return set(losers.keys()) if isinstance(losers, dict) else set(losers)
+    return corpus.load_dedup_losers(s3, work_bucket, cache_prefix)
 
 
 def overlay_extracted_metadata(embedded: dict, extracted: dict | None) -> bool:
@@ -199,7 +183,7 @@ def load_embedded_docs(
         keys = [k for k in keys if k.removeprefix(prefix).removesuffix(".json") not in losers]
         logger.info(
             f"Dedup losers: skipping {before - len(keys)} embedded JSON(s) listed in "
-            f"'{losers_key(cache_prefix)}' ({len(losers)} ids recorded)"
+            f"'{corpus.losers_key(cache_prefix)}' ({len(losers)} ids recorded)"
         )
 
     extracted_prefix = f"{cache_prefix}extracted/"
@@ -1094,29 +1078,20 @@ def phase_9_cleanup(
     work_bucket: str,
     documents: list[dict] | None = None,
     cache_prefix: str = "",
+    *,
+    allow_mass_delete: bool = False,
 ):
     """Garbage-collect orphan nodes left over from prior loads.
 
-    Two specific classes:
+    Three classes:
       1. Orphan Statute STUBs — created on demand by phase 3 / phase 8 when
          a chunk's regex matches a section we never indexed full text for.
          If after the whole load the stub has zero incoming AND zero
          outgoing relationships, it's a regex hallucination (e.g., a
          partial number that looked like a statute ref). Safe to delete.
-      2. Stale CaseLaw nodes — parallel-reporter duplicates from prior loads
-         that were later deduplicated from S3. Their extracted cache no
-         longer exists, so they'll never be updated. Delete any CaseLaw
-         node whose ID isn't in the current document set.
-
-    A third class, orphan Topic nodes, was GC'd here until 2026-09-19. No
-    phase has created a Topic node or a COVERS_TOPIC edge for a long time,
-    so the query only ever deleted zero rows.
-
-    This phase is run-once-and-safe. MERGE-idempotent phases above will
-    not re-create the orphans because the underlying conditions for stub
-    creation (unmatched regex, LLM canonical drift) only fire during
-    extract/embed. So running this phase doesn't fight the rest of the
-    pipeline.
+      2. Retired documents — document nodes of any label whose id is no
+         longer in extracted/. Guarded by corpus.check_deletion.
+      3. Recorded dedup losers (dedup/losers.json).
 
     We DELIBERATELY do not GC:
       - Stub Statutes that have ANY edge — they're real placeholders.
@@ -1138,59 +1113,63 @@ def phase_9_cleanup(
     deleted_stubs = stub_orphans.get("results", [{}])[0].get("deleted", 0)
     logger.info(f"  Deleted {deleted_stubs} orphan Statute stubs (no incoming/outgoing edges)")
 
-    # Stale CaseLaw nodes: compare graph against the extracted/ prefix in S3
-    # (the authoritative document set), not against what was loaded this run.
-    # This makes GC self-healing regardless of which subset was loaded.
-    extracted_case_ids = set()
+    # Retired documents: any document node whose id is no longer in extracted/
+    # (the authoritative document set, whatever subset this run loaded). Extract
+    # removes the caches of documents that left the raw bucket, so this is the
+    # step that takes them out of the graph, and it is what makes a rollback to
+    # an older cache remove documents added since. Document nodes are the ones
+    # Phase 2 wrote (they carry source_key); statute chapter nodes and citation
+    # stubs do not and are left alone.
+    extracted_ids = set()
     extracted_prefix = f"{cache_prefix}extracted/"
+    manifest = f"{extracted_prefix}manifest.json"
     paginator = s3.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=work_bucket, Prefix=f"{extracted_prefix}case-law-"):
+    for page in paginator.paginate(Bucket=work_bucket, Prefix=extracted_prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
-            if key.endswith(".json"):
-                doc_id = key.removeprefix(extracted_prefix).removesuffix(".json")
-                extracted_case_ids.add(doc_id)
+            if key.endswith(".json") and key != manifest:
+                extracted_ids.add(key.removeprefix(extracted_prefix).removesuffix(".json"))
 
-    if extracted_case_ids:
-        all_graph_cases = execute_query(
+    graph_doc_ids = {
+        r["id"]
+        for r in execute_query(
             client,
             graph_id,
-            "MATCH (c:CaseLaw) RETURN c.id AS id",
+            "MATCH (d) WHERE d.source_key IS NOT NULL AND coalesce(d.stub, false) = false "
+            "RETURN d.id AS id",
+        ).get("results", [])
+    }
+    retired = sorted(graph_doc_ids - extracted_ids)
+    if retired:
+        corpus.check_deletion(
+            "graph documents",
+            len(retired),
+            len(graph_doc_ids),
+            allow_mass_delete=allow_mass_delete,
         )
-        graph_case_ids = {r["id"] for r in all_graph_cases.get("results", [])}
-        stale_ids = sorted(graph_case_ids - extracted_case_ids)
-        if stale_ids:
-            logger.info(
-                f"  Found {len(stale_ids)} stale CaseLaw nodes "
-                f"(in graph but not in extracted/ set of {len(extracted_case_ids)})"
+        removed = 0
+        for i in range(0, len(retired), 100):
+            result = execute_query(
+                client,
+                graph_id,
+                "UNWIND $ids AS did "
+                "MATCH (d {id: did}) "
+                # Delete the node's chunks too: a bare DETACH DELETE on the doc
+                # node leaves its Chunk nodes parentless, and orphan chunks stay
+                # vector-searchable with no citation card.
+                "OPTIONAL MATCH (ch:Chunk)-[:EXTRACTED_FROM]->(d) "
+                "DETACH DELETE ch, d "
+                "RETURN count(DISTINCT d) AS deleted",
+                {"ids": retired[i : i + 100]},
             )
-            batch_size = 100
-            total_deleted = 0
-            for i in range(0, len(stale_ids), batch_size):
-                batch = stale_ids[i : i + batch_size]
-                result = execute_query(
-                    client,
-                    graph_id,
-                    "UNWIND $ids AS cid "
-                    "MATCH (c:CaseLaw {id: cid}) "
-                    # Delete the node's chunks too — a bare DETACH DELETE on the
-                    # doc node leaves its Chunk nodes parentless, and orphan
-                    # chunks stay vector-searchable with no citation card.
-                    "OPTIONAL MATCH (ch:Chunk)-[:EXTRACTED_FROM]->(c) "
-                    "DETACH DELETE ch, c "
-                    "RETURN count(DISTINCT c) AS deleted",
-                    {"ids": batch},
-                )
-                total_deleted += result.get("results", [{}])[0].get("deleted", 0)
-            logger.info(f"  Purged {total_deleted} stale CaseLaw nodes")
-        else:
-            logger.info("  No stale CaseLaw nodes found")
+            removed += result.get("results", [{}])[0].get("deleted", 0)
+        logger.info(f"  Removed {removed} retired documents (+ chunks): {retired}")
+    else:
+        logger.info("  No retired documents found")
 
-    # 4. Recorded dedup losers of ANY label (ops/purge_dedup_losers.py writes
-    #    {prefix}dedup/losers.json). The CaseLaw sweep above already covers
-    #    case-law losers once their extracted/ copy is gone; this catches the
-    #    rest (e.g. ghost statutes-document-* ids) and is a no-op when the
-    #    file is absent.
+    # Recorded dedup losers of ANY label (ops/purge_dedup_losers.py writes
+    # {prefix}dedup/losers.json). Losers can still have an extracted/ copy, so
+    # the retired sweep above does not catch them. A no-op when the file is absent.
     losers = sorted(load_dedup_losers(work_bucket, cache_prefix))
     if losers:
         removed = 0
@@ -1209,7 +1188,7 @@ def phase_9_cleanup(
             removed += result.get("results", [{}])[0].get("deleted", 0)
         logger.info(
             f"  Dedup losers: removed {removed} node(s) (+ chunks) of the {len(losers)} ids "
-            f"recorded in '{losers_key(cache_prefix)}'"
+            f"recorded in '{corpus.losers_key(cache_prefix)}'"
         )
 
 
@@ -1263,7 +1242,7 @@ def resolve_graph_id(cli_graph_id: str | None, env: dict[str, str] | None = None
     """Pick the graph to load: explicit --graph-id, else $NEPTUNE_GRAPH_ID.
 
     The Fargate task definition carries NEPTUNE_GRAPH_ID (from the pinned
-    ``neptuneGraphId`` CDK context), so an operator running `run_fargate.sh load`
+    ``neptuneGraphId`` CDK context), so an operator running a load
     with no flags hits the same graph the retrieval Lambda queries. Passing
     --graph-id is the deliberate opt-out for a staging/blue-green graph.
     """
@@ -1299,7 +1278,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--source-filter",
         default="",
         help=(
-            "Only load doc_ids matching this prefix (e.g., 'wpam-' for a WPAM-only "
+            "Only load doc_ids starting with this prefix (or comma-separated prefixes; e.g., 'wpam-' for a WPAM-only "
             "re-load). Graph-wide phases (scaffold, hierarchy, stub resolution) "
             "still run but are MERGE-idempotent."
         ),
@@ -1316,6 +1295,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Do NOT refresh document-level metadata (title, summary, citation, ...) from "
         "extracted/ — use the snapshot inside embedded/ as-is. Default overlays, because "
         "embedded/ is only rewritten on re-embed and stale titles regressed the graph 4x.",
+    )
+    parser.add_argument(
+        "--allow-mass-delete",
+        action="store_true",
+        help="Let Phase 9 remove more retired documents than the safety limit.",
     )
     parser.add_argument(
         "--no-skip-losers",
@@ -1344,7 +1328,9 @@ def main():
 
     if args.source_filter:
         before = len(documents)
-        documents = [d for d in documents if d.get("doc_id", "").startswith(args.source_filter)]
+        documents = [
+            d for d in documents if corpus.matches_filter(d.get("doc_id", ""), args.source_filter)
+        ]
         logger.info(f"Source filter '{args.source_filter}': {before} → {len(documents)} documents")
 
     phases = [
@@ -1368,7 +1354,12 @@ def main():
             9,
             "Orphan Cleanup",
             lambda: phase_9_cleanup(
-                client, graph_id, args.work_bucket, documents, args.cache_prefix
+                client,
+                graph_id,
+                args.work_bucket,
+                documents,
+                args.cache_prefix,
+                allow_mass_delete=args.allow_mass_delete,
             ),
         ),
         (10, "Integrity Checks", lambda: phase_10_integrity_checks(client, graph_id)),
@@ -1381,7 +1372,7 @@ def main():
         logger.info(f"\n{'=' * 60}\nPhase {phase_num}: {name}\n{'=' * 60}")
         try:
             fn()
-        except IntegrityCheckFailed as e:
+        except (IntegrityCheckFailed, corpus.MassDeletionRefused) as e:
             logger.error(f"Phase {phase_num} FAILED: {e}")
             raise SystemExit(1) from e
         if args.stop_after_phase is not None and phase_num >= args.stop_after_phase:

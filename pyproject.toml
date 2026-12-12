@@ -94,9 +94,23 @@ dev = [
     "pyjwt[crypto]>=2.10.1",
     "pytest>=8.4.1",
     "pytest-asyncio>=1.1.0",
+    "ruff>=0.16.9",
+]
+# Local ingestion and setup tools (refresh CLI, scraper, worksheets). The Fargate
+# image installs tools/ingestion/docker/requirements.txt instead.
+ingestion = [
+    "amazon-textract-textractor>=1.10.0",
+    "beautifulsoup4>=4.15.0",
+    "openpyxl>=3.1.5",
+    "pymupdf>=1.28.2",
+    "pyyaml>=6.0.3",
+    "requests>=2.34.2",
 ]
 websocket = ["pydantic>=2.11.7", "pyjwt[crypto]>=2.10.1"]
 websocket-utils = ["pydantic>=2.11.7"]
+
+[tool.uv]
+default-groups = "all"
 
 [tool.pytest.ini_options]
 testpaths = ["backend", "tools"]

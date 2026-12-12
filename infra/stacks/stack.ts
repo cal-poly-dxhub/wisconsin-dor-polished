@@ -14,7 +14,7 @@ export class WisconsinBotStack extends cdk.Stack {
     super(scope, id, props);
 
     // The Neptune Analytics graph is NOT a CDK resource. Graphs are created and
-    // loaded out of band (Fargate `run_fargate.sh load`) and promoted by moving
+    // loaded out of band (Fargate, `bun run refresh`) and promoted by moving
     // this pin, so a blue/green swap is a one-line context change plus a deploy
     // and a rollback is the same change in reverse. Single source of truth for
     // every consumer: the retrieval Lambda's env + IAM, and the ingestion task's
@@ -210,6 +210,23 @@ export class WisconsinBotStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'IngestionTaskDefinitionArn', {
       value: ingestionStack.taskDefinition.taskDefinitionArn,
       description: 'Ingestion Fargate Task Definition ARN',
+    });
+
+    // The ingestion outputs are read by the refresh CLI (tools/ingestion/refresh.py)
+    // and the image build (tools/ingestion/docker/build_and_push.sh).
+    new cdk.CfnOutput(this, 'IngestionSubnetIds', {
+      value: ingestionStack.subnetIds,
+      description: 'Public subnet IDs for ingestion Fargate tasks',
+    });
+
+    new cdk.CfnOutput(this, 'IngestionSecurityGroupId', {
+      value: ingestionStack.securityGroupId,
+      description: 'Security group ID for ingestion Fargate tasks',
+    });
+
+    new cdk.CfnOutput(this, 'IngestionRepositoryUri', {
+      value: ingestionStack.repositoryUri,
+      description: 'ECR repository URI for the ingestion image',
     });
   }
 }

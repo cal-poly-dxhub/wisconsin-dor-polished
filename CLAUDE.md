@@ -41,162 +41,50 @@ cd frontend
 bun dev                        # local dev server (Next.js + Turbopack)
 ```
 
-### Ingestion Pipeline (Fargate — preferred)
+### Knowledge base (ingestion)
+
+Operator procedure: `docs/update-knowledge-base.md`. Internals: `docs/fargate-ingestion.md`.
+
 ```bash
-# First-time: deploy infra + build/push Docker image
-cd infra
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 cdk deploy -c stackName=WisconsinBotGraphRAG --require-approval never
-cd ../tools/ingestion/docker
-./build_and_push.sh              # builds container image and pushes to ECR
-
-# Run full pipeline (extract → embed → load) on Fargate:
-./tools/ingestion/scripts/run_full_ingest.sh
-
-# Run a single phase:
-./tools/ingestion/scripts/run_fargate.sh extract
-./tools/ingestion/scripts/run_fargate.sh embed
-./tools/ingestion/scripts/run_fargate.sh load
-
-# Common options:
-./tools/ingestion/scripts/run_fargate.sh extract --source-filter wpam- --force
-./tools/ingestion/scripts/run_fargate.sh extract --source-filter wpam- --force --reclassify
-./tools/ingestion/scripts/run_fargate.sh extract --smart              # only re-extract docs with stale cache
-./tools/ingestion/scripts/run_fargate.sh load --start-phase 5 --stop-after-phase 8
-
-# Extraction caching:
-# --force re-chunks documents but reuses cached LLM classification (no Bedrock cost).
-# --reclassify forces LLM reclassification (summary, topics, doc_type) even if cached.
-# --smart only re-extracts docs whose raw S3 file is newer than their extraction cache.
-# Classification cache: s3://{work-bucket}/classified/{doc_id}.json
-# Extraction cache:    s3://{work-bucket}/extracted/{doc_id}.json
-
-# Monitor logs:
-aws logs tail /ecs/wis-dor-ingestion --follow --profile <your-profile> --region us-east-1
+bun run refresh check                 # what changed at the sources; changes nothing
+bun run refresh run                   # scrape, back up caches, extract/embed/load what changed, verify
+bun run refresh run --doc <doc-id>    # reprocess specific documents
+bun run refresh verify                # graph vs manifest health check
+bun run refresh rollback [<backup>]   # list backups / restore one and reload
+bun run refresh phase <extract|embed|load> [--force --reclassify --source-filter ... --start-phase N ...]
+tools/ingestion/docker/build_and_push.sh   # REQUIRED after any tools/ingestion change (refresh refuses a stale image)
 ```
 
-### Scraping & Content Refresh
-```bash
-# Document manifest (single source of truth): tools/ingestion/config/document_manifest.yaml
-# The scraper reads this manifest, downloads each URL, compares content hashes
-# against S3, and only uploads changed documents. Entries are plain URL strings,
-# or {url, doc_id, title, effective_date} dicts when the derived id/title is wrong
-# (e.g. WPAM Volume 2 — a companion volume registered with a year-less doc_id so it
-# is never edition-deduped against Volume 1; see docs/tasks.md Task 69).
-# Refresh ONE document (re-upload even if unchanged):
-#   ... scrape_documents.py --bucket wis-raw-bucket-c8e69250 --category wpam \
-#         --only wpam-volume-2-residential-apartments-agricultural --force
-
-# Dry run — see what changed without modifying anything:
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run python tools/ingestion/scrape_documents.py \
-  --bucket wis-raw-bucket-c8e69250 --dry-run
-
-# Scrape specific categories:
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run python tools/ingestion/scrape_documents.py \
-  --bucket wis-raw-bucket-c8e69250 --category statutes --category admin_rules
-
-# Force re-upload even if content matches:
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run python tools/ingestion/scrape_documents.py \
-  --bucket wis-raw-bucket-c8e69250 --force
-
-# Annual refresh workflow (scrape changed → extract stale → embed → load):
-uv run python tools/ingestion/scrape_documents.py --bucket wis-raw-bucket-c8e69250
-./tools/ingestion/scripts/run_fargate.sh extract --smart
-./tools/ingestion/scripts/run_fargate.sh embed --smart
-./tools/ingestion/scripts/run_fargate.sh load
-# Document expansion (Task 65, promoted 2026-09-12) is ON by default via
-# ingest_config.yaml `alias_enrichment` (enabled: true, embed_input: enriched):
-#   - extract generates plain-language "aliases" (questions + synonyms) per chunk
-#     with Nova 2 Lite, cached under s3://{work-bucket}/aliases/{doc_id}.json keyed
-#     by chunk-content hash (only changed chunks cost anything).
-#   - extract generates ONLY for the doc types the embed actually enriches: both
-#     phases share one EnrichPolicy (tools/ingestion/lib/aliases.py, built from
-#     alias_enrichment), so case law / WPAM / guides / superseded editions /
-#     index-TOC chunks cost nothing and are logged as skipped_policy. Full-corpus
-#     pass ≈ $2.70 instead of ≈ $10.30.
-#   - embed prepends title/heading + aliases (+ any gold tester queries) to the
-#     text sent to Titan for STATUTE, ADMIN-RULE and ADVISORY (DOR news) chunks only
-#     (include_doc_types); guides, manuals, FAQs, case law, IAAO/USPAP embed plain. Stored chunk
-#     text never changes — only the vector.
-#   - statute/admin-rule sections with ≥2 numbered subsections chunk one
-#     subsection per chunk (pdfChunker STATUTE_SUBSECTION_TARGET_CHARS).
-# Optional one-time step (NOT required at refresh): attach up-rated tester
-# queries to the chunk they cited so those phrasings retrieve well. A full
-# re-extract of a document drops its old attachments (they live only in the
-# extracted JSON), so nothing stale carries over.
-#   AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run python \
-#     -m tools.ingestion.ops.attach_gold_queries --work-bucket wis-work-bucket-c8e69250 \
-#     --eval-yaml tools/ingestion/tests/recall_eval_queries.yaml
-#   (regenerate the YAML first with tools/ingestion/ops/build_recall_eval.py)
-# Staging / A-B a pipeline change without touching prod caches or the prod graph:
-#   every phase accepts --cache-prefix staging/ (and load --graph-id <other graph>,
-#   which needs that graph's ARN on the Fargate task role first — infra/README.md);
-#   raw-recall eval: tools/ingestion/ops/run_recall_probe.py --mode baseline|after --graph-id ...
-# Neptune must be at 128 mCU for a full load (Phase 8 OOMs below that); scale back to 32 after.
-# 16 m-NCU is rejected ("storage memory constraints") — confirmed 2026-09-18 on a FRESH graph too,
-# so it is the corpus size, not reload bloat; 32 is the floor.
-# RUN FULL LOADS OUTSIDE BUSINESS HOURS (after 6 PM Central, or weekends). Reads keep
-# working while Neptune resizes, but Phase 5 deletes and recreates every chunk and
-# Phase 8 rewrites vectors — about 10 minutes during which live queries can get thin
-# or empty answers with no error. Single-doc `--source-filter` loads are safe anytime.
-
-# TID worksheets (.xlsx → structured JSON sidecars for the get_worksheet tool):
-# Separate lightweight local step — NOT part of the Fargate extract/embed/load phases.
-# Re-run whenever the TID .xlsx forms change (typically the annual refresh).
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run --with openpyxl python \
-  -m tools.ingestion.worksheets.extract_worksheets --raw-bucket wis-raw-bucket-c8e69250
-# Writes s3://{raw-bucket}/worksheets/{worksheet_id}.json. The agentic_retrieval
-# list_worksheets / get_worksheet tools read these (formulas described, never evaluated).
-
-# Decision flowcharts (WPAM raster charts → hand-authored JSON sidecars for the
-# get_flowchart tool + pre-loop seed router):
-# Separate lightweight local step — NOT a Fargate phase. Unlike TID worksheets,
-# there is NO automated extractor: the charts are flattened raster images, so each
-# sidecar is HAND-TRANSCRIBED (tools/ingestion/flowcharts/data/*.json, committed).
-# At the annual WPAM refresh you MUST manually re-verify each of the 6 charts:
-#   (a) branch logic didn't change (statutes get amended), and
-#   (b) the page anchors — pdf_page / wpam_page / source.source_url#page=N — still
-#       point at the right page in the new edition (page numbers shift yearly).
-# Then re-upload. Graph-integrity tests (backend/lambdas/agentic_retrieval/tests/test_flowcharts.py) guard
-# structure but CANNOT catch a stale page number or an outdated branch — that is
-# the manual verify step. Registry (titles, router descriptions) lives in code:
-# backend/lambdas/agentic_retrieval/flowcharts.py.
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run python \
-  -m tools.ingestion.flowcharts.upload_flowcharts --raw-bucket wis-raw-bucket-c8e69250
-# Writes s3://{raw-bucket}/flowcharts/{flowchart_id}.json. Graceful if skipped:
-# a missing sidecar just disables that chart's seed (query runs as if no chart).
-
-# Case law (separate path — discovered from statute PDF hyperlinks, not manifest):
-AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 uv run python tools/ingestion/ingest_case_law.py \
-  --bucket wis-raw-bucket-c8e69250 --from-s3 --resume
-```
-
-### Ingestion Pipeline (local — alternative)
-```bash
-# Always set SSL certs (Python 3.13+ on macOS needs this):
-export CERT=$(.venv/bin/python3 -c "import certifi; print(certifi.where())")
-
-# Extract + classify (PyMuPDF first, Textract fallback, LLM classification)
-AWS_CA_BUNDLE=$CERT AWS_REGION=us-east-1 AWS_PROFILE=<your-profile> uv run python -m tools.ingestion.extract \
-  --raw-bucket wis-raw-bucket-c8e69250 --work-bucket wis-work-bucket-c8e69250 \
-  --config tools/ingestion/config/ingest_config.yaml --max-workers 3
-
-# Embed chunks with Titan Embed v2
-AWS_CA_BUNDLE=$CERT AWS_REGION=us-east-1 AWS_PROFILE=<your-profile> uv run python -m tools.ingestion.embed \
-  --work-bucket wis-work-bucket-c8e69250 --config tools/ingestion/config/ingest_config.yaml
-
-# Load into Neptune graph (10 sub-phases)
-# --graph-id defaults to $NEPTUNE_GRAPH_ID; export it (the pinned graph id from
-# infra/cdk.json) or pass --graph-id explicitly for a staging graph.
-AWS_CA_BUNDLE=$CERT AWS_REGION=us-east-1 AWS_PROFILE=<your-profile> \
-  NEPTUNE_GRAPH_ID=$(jq -r '.context.neptuneGraphId' infra/cdk.json) \
-  uv run python -m tools.ingestion.load \
-  --work-bucket wis-work-bucket-c8e69250 \
-  --config tools/ingestion/config/ingest_config.yaml
-
-# FAQs: scrape DOR FAQ pages, upload new Q/A files + their URLs, re-index the KB
-uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
-bun run setup sync-faqs        # re-index the FAQ KB only
-```
+- The manifest `tools/ingestion/config/document_manifest.yaml` lists every corpus URL except
+  case law. Removing a URL removes the document everywhere on the next `refresh run`
+  (scraper prune → extract cache GC → embed GC → load Phase 9). Each deletion step is capped
+  by `lib/corpus.check_deletion` (25 docs or 5%; `--allow-mass-delete` lifts it).
+- extract/embed process only new or changed docs unless `--force`, skip `dedup/losers.json`
+  ids, and exit 3 when some docs failed (1 on a crash).
+- The scraper keeps the stored copy when a download looks like an error page, is truncated,
+  or is under half the stored size (`--force` accepts it). Docs from `/admin/ingest` carry
+  `origin: admin-ingest` and are never pruned.
+- ≤50 changed docs load as a targeted (`SOURCE_FILTER`) load at 32 m-NCU, any time. More is a
+  full load: refresh scales the graph to 128 m-NCU and back, and refuses business hours
+  (7 AM–6 PM Central weekdays) without `--now`. 16 m-NCU is rejected by the service; 32 is the floor.
+- Document expansion (`alias_enrichment` in `ingest_config.yaml`): extract generates aliases
+  with Nova 2 Lite for the doc types the embed enriches (shared `EnrichPolicy`,
+  `lib/aliases.py`); embed prepends them for STATUTE, ADMIN-RULE and ADVISORY chunks only.
+  Stored chunk text never changes, only the vector.
+- Staging / A-B: every phase takes `--cache-prefix staging/`; load takes `--graph-id` (the task
+  role must be granted that graph first, see `infra/README.md`). Raw recall:
+  `tools/ingestion/ops/run_recall_probe.py --mode baseline|after --graph-id ...`.
+- Side steps (not Fargate phases; all default to the stack's buckets):
+  FAQs `uv run python tools/ingestion/ops/extract_faq_qa_pairs.py`;
+  TID worksheets `uv run python -m tools.ingestion.worksheets.extract_worksheets`;
+  flowcharts (hand-transcribed JSON, re-verify page anchors and branches each WPAM edition)
+  `uv run python -m tools.ingestion.flowcharts.upload_flowcharts`;
+  case law `uv run python tools/ingestion/ingest_case_law.py --from-s3 --resume` (needs
+  `COURTLISTENER_TOKEN`), then `bun run refresh run`;
+  gold tester queries `uv run python -m tools.ingestion.ops.attach_gold_queries`.
+- Local runs of a phase: `uv run python -m tools.ingestion.<extract|embed|load> --raw-bucket ...
+  --work-bucket ...` (load also needs `NEPTUNE_GRAPH_ID` or `--graph-id`). On macOS set
+  `AWS_CA_BUNDLE` to certifi's bundle for long runs.
 
 ## Architecture
 
@@ -234,15 +122,15 @@ EventBridge rule `wisconsin-dor.chat-api:ChatMessageReceived` → AgenticRetriev
 - **frontend/** — Next.js frontend app
 - **tools/ingestion/** — Ingestion pipeline (renamed from `graphrag/`): scrape, extract, embed, load, case law
   - `extract.py` / `embed.py` / `load.py` — core pipeline phases
-  - `scrape_documents.py` — manifest-driven scraper with MD5/ETag change detection
+  - `refresh.py` — the operator CLI (`bun run refresh`): scrape, backup, Fargate phases, verify, rollback
+  - `scrape_documents.py` — manifest-driven scraper: change detection, content checks, prune
   - `ingest_case_law.py` — case law discovery from statute hyperlinks + CourtListener enrichment + full opinion text download to `raw/case-law/{reporter}/{slug}.txt` (chunked selectively by extract via `chunking/case_law.py`)
   - `chunking/` — PDF extraction and chunking library (`pdfChunker.py`; used by `extract.py`) and `case_law.py` (selective opinion chunker)
   - `config/` — `ingest_config.yaml` (framework/doc-type/chunking params) + `document_manifest.yaml` (all corpus URLs)
-  - `lib/` — shared helpers (`aliases.py` (the shared `EnrichPolicy`), `case_annotations.py`, `faq_url_map.py`, `wpam_year.py`)
+  - `lib/` — shared helpers (`corpus.py` (deletion guard, dedup losers, source filter), `aliases.py` (the shared `EnrichPolicy`), `case_annotations.py`, `faq_url_map.py`, `wpam_year.py`)
   - `worksheets/` / `flowcharts/` — sidecar producers for the `get_worksheet` / `get_flowchart` tools (local steps, not Fargate phases)
   - `ops/` — harnesses and one-shot maintenance scripts. The harnesses: `run_graph_regression.py` (65-case end-to-end accuracy harness; `--no-judge` / `--export-rubrics` / `--import-grades` for grading in Claude Code), `run_recall_probe.py` (raw vector recall@k / MRR against any graph id), `build_recall_eval.py` + `attach_gold_queries.py` (gold-query mining and attachment). One-shots: `purge_dedup_losers.py` (with its helpers `purge_corrupt_case_law.py` and `dedup_case_law_docket.py`), `extract_faq_qa_pairs.py`
   - `docker/` — `Dockerfile`, `entrypoint.sh`, `build_and_push.sh`, `requirements.txt`
-  - `scripts/` — Fargate shell wrappers (`run_fargate.sh`, `run_full_ingest.sh`)
 - **config/** — Shared configuration (model configs, etc.)
 
 ### WebSocket Streaming
@@ -253,7 +141,7 @@ Responses stream to the frontend via API Gateway WebSocket. The `websocket_utils
 
 Neptune Analytics graph with 1024-dim vectors and IAM auth. **Live graph: `g-svphgiu4k6`** (re-indexed WPAM, 2026-09-18).
 
-The graph is **not a CDK resource**: it is created and loaded out of band and selected by the single `neptuneGraphId` context pinned in `infra/cdk.json`. `infra/stacks/stack.ts` reads it and fails synth if it is missing (no fallback), then feeds both consumers — the retrieval Lambda (env + IAM) and the Fargate ingestion task (env `NEPTUNE_GRAPH_ID` + task-role IAM). So a routine `run_fargate.sh load` with no flags lands on the live graph; `--graph-id` remains an explicit override for a staging/blue-green graph (whose ARN must be added to the task role first — see `infra/README.md` for the blue/green and rollback procedure).
+The graph is **not a CDK resource**: it is created and loaded out of band and selected by the single `neptuneGraphId` context pinned in `infra/cdk.json`. `infra/stacks/stack.ts` reads it and fails synth if it is missing (no fallback), then feeds both consumers — the retrieval Lambda (env + IAM) and the Fargate ingestion task (env `NEPTUNE_GRAPH_ID` + task-role IAM). So a routine load with no flags lands on the live graph; `--graph-id` remains an explicit override for a staging/blue-green graph (whose ARN must be added to the task role first — see `infra/README.md` for the blue/green and rollback procedure).
 
 **Node labels:** `Framework`; one label per document type (`Constitution`, `Statute`, `CaseLaw`, `AdminRule`, `AssessmentManual`, `Advisory`, `Guide`, `FormInstruction`, `FAQ`, `IAOStandard`, `USPAPStandard`); `Chunk` (with vector embeddings). Citation stubs are `Statute`/`AdminRule` nodes with `stub = true`; there is no `Document` label.
 

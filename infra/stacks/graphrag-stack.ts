@@ -8,7 +8,7 @@ import { Construct } from 'constructs';
  * Buckets, the FAQ knowledge base, and the shared DynamoDB tables.
  *
  * The Neptune Analytics graph is deliberately NOT here. Graphs are created and
- * loaded out of band (Fargate `run_fargate.sh load`) and the deployment picks
+ * loaded out of band (Fargate `bun run refresh`) and the deployment picks
  * one with the `neptuneGraphId` CDK context pinned in cdk.json — see
  * infra/README.md. Keeping a re-indexed corpus out of CloudFormation is what
  * makes a blue/green swap a context change instead of a stack replacement.
