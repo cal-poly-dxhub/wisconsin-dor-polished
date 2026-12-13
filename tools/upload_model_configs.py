@@ -37,13 +37,14 @@ def get_aws_region() -> str:
 def get_default_table_name(region: str | None = None) -> str:
     if not region:
         region = get_aws_region()
+    stack_name = os.environ.get("STACK_NAME", "WisconsinBotGraphRAG")
     cf_client = boto3.client("cloudformation", region_name=region)
-    response = cf_client.describe_stacks(StackName="WisconsinBotGraphRAG")
+    response = cf_client.describe_stacks(StackName=stack_name)
     stack = response["Stacks"][0]
     for output in stack.get("Outputs", []):
         if output["OutputKey"] == "ModelConfigTableName":
             return output["OutputValue"]
-    raise RuntimeError("ModelConfigTableName output not found in WisconsinBotGraphRAG stack")
+    raise RuntimeError(f"ModelConfigTableName output not found in {stack_name} stack")
 
 
 def parse_toml_config(config_file: str) -> dict[str, str]:

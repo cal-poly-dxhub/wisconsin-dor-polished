@@ -503,9 +503,9 @@ DynamoDB `get_item` against `FaqUrlTable`. The normalizer in the Lambda and
 
 ### Refreshing FAQs
 
-Multi-region operation: master FAQ files in `wis-faq-bucket` (us-west-2), KB +
-`FaqUrlTable` in us-east-1. Run `sync_faq_bucket.sh` to copy + trigger KB ingestion, then
-seed `FaqUrlTable` with `ops/seed_faq_url_table.py`.
+`ops/extract_faq_qa_pairs.py` scrapes the DOR FAQ pages, uploads new questions to the
+stack's FAQ bucket, writes their source URLs to `FaqUrlTable`, and re-indexes the KB.
+`bun run setup sync-faqs` re-indexes on its own.
 
 ---
 
@@ -919,8 +919,7 @@ Everything committed in the directory:
 | `purge_dedup_losers.py` | Purge doc_ids recorded in `dedup/losers.json` from S3 and the graph |
 | `purge_corrupt_case_law.py` | One-time purge of citation→text mis-assigned case-law nodes; imported by `purge_dedup_losers.py` |
 | `dedup_case_law_docket.py` | One-time dedup keyed on docket number (catches the Google Scholar cohort); imported by `purge_dedup_losers.py` |
-| `seed_faq_url_table.py` | Seed `FaqUrlTable` from a FAQ list JSON passed with `--faqs` (the old default `documents/faqs.json` is no longer in the repo) |
-| `extract_faq_qa_pairs.py` | Scrape FAQ pages into single Q&A files for the Bedrock FAQ KB |
+| `extract_faq_qa_pairs.py` | Scrape FAQ pages into single Q&A files for the Bedrock FAQ KB, record their URLs in `FaqUrlTable`, re-index |
 | `test_diversity.py` | Live-AWS diversity probe; defines no `test_*` functions, so pytest collects nothing |
 
 The destructive ones are dry-run by default. Authority resolution is **not** an ops
@@ -1011,11 +1010,7 @@ synth with `-c neptuneGraphId=g-xxxxxxxx`.
 
 ### First-time setup
 
-1. `cdk bootstrap` us-east-1.
-2. `bun install` → `bun run bundle` → `cdk deploy`.
-3. Seed `ModelConfigTable`: `uv run python tools/upload_model_configs.py`.
-4. Sync FAQs: `sync_faq_bucket.sh` → `ops/seed_faq_url_table.py`.
-5. Build + push the ingestion image, then run the ingestion pipeline.
+See `docs/deploy.md`.
 
 ### Environment gotchas
 
@@ -1053,5 +1048,5 @@ _When you change a subsystem, update its section here. Companion docs:
 [fargate-ingestion](fargate-ingestion.md) (running the pipeline),
 [annual-refresh-runbook](annual-refresh-runbook.md) (the yearly data refresh),
 [testing](testing.md) (what to run and update),
-[handoff-plan](handoff-plan.md) (moving to DOR's account),
+[deploy](deploy.md) (deploying to a new account),
 [`infra/README.md`](../infra/README.md) (stacks and the graph pin)._

@@ -193,8 +193,9 @@ AWS_CA_BUNDLE=$CERT AWS_REGION=us-east-1 AWS_PROFILE=<your-profile> \
   --work-bucket wis-work-bucket-c8e69250 \
   --config tools/ingestion/config/ingest_config.yaml
 
-# FAQ sync
-./tools/ingestion/scripts/sync_faq_bucket.sh  # sync FAQ files + trigger KB ingestion
+# FAQs: scrape DOR FAQ pages, upload new Q/A files + their URLs, re-index the KB
+uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
+bun run setup sync-faqs        # re-index the FAQ KB only
 ```
 
 ## Architecture
@@ -239,9 +240,9 @@ EventBridge rule `wisconsin-dor.chat-api:ChatMessageReceived` → AgenticRetriev
   - `config/` — `ingest_config.yaml` (framework/doc-type/chunking params) + `document_manifest.yaml` (all corpus URLs)
   - `lib/` — shared helpers (`aliases.py` (the shared `EnrichPolicy`), `case_annotations.py`, `faq_url_map.py`, `wpam_year.py`)
   - `worksheets/` / `flowcharts/` — sidecar producers for the `get_worksheet` / `get_flowchart` tools (local steps, not Fargate phases)
-  - `ops/` — harnesses and one-shot maintenance scripts. The harnesses: `run_graph_regression.py` (65-case end-to-end accuracy harness; `--no-judge` / `--export-rubrics` / `--import-grades` for grading in Claude Code), `run_recall_probe.py` (raw vector recall@k / MRR against any graph id), `build_recall_eval.py` + `attach_gold_queries.py` (gold-query mining and attachment). One-shots: `purge_dedup_losers.py` (with its helpers `purge_corrupt_case_law.py` and `dedup_case_law_docket.py`), `seed_faq_url_table.py`, `extract_faq_qa_pairs.py`
+  - `ops/` — harnesses and one-shot maintenance scripts. The harnesses: `run_graph_regression.py` (65-case end-to-end accuracy harness; `--no-judge` / `--export-rubrics` / `--import-grades` for grading in Claude Code), `run_recall_probe.py` (raw vector recall@k / MRR against any graph id), `build_recall_eval.py` + `attach_gold_queries.py` (gold-query mining and attachment). One-shots: `purge_dedup_losers.py` (with its helpers `purge_corrupt_case_law.py` and `dedup_case_law_docket.py`), `extract_faq_qa_pairs.py`
   - `docker/` — `Dockerfile`, `entrypoint.sh`, `build_and_push.sh`, `requirements.txt`
-  - `scripts/` — Fargate shell wrappers (`run_fargate.sh`, `run_full_ingest.sh`, `sync_faq_bucket.sh`)
+  - `scripts/` — Fargate shell wrappers (`run_fargate.sh`, `run_full_ingest.sh`)
 - **config/** — Shared configuration (model configs, etc.)
 
 ### WebSocket Streaming
