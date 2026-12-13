@@ -1167,7 +1167,7 @@ def phase_9_cleanup(
     else:
         logger.info("  No retired documents found")
 
-    # Recorded dedup losers of ANY label (ops/purge_dedup_losers.py writes
+    # Recorded dedup losers of ANY label (a one-time dedup pass wrote
     # {prefix}dedup/losers.json). Losers can still have an extracted/ copy, so
     # the retired sweep above does not catch them. A no-op when the file is absent.
     losers = sorted(load_dedup_losers(work_bucket, cache_prefix))

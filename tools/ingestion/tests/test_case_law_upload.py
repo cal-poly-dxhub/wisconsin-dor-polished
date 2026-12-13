@@ -24,7 +24,7 @@ def test_stubs_only_keeps_existing_opinion_text() -> None:
     fake = FakeS3()
     fake.put_bytes("raw", "raw/case-law/wis-2d/100-wis-2d-256.txt", b"the opinion")
 
-    status = upload_case(_entry(), "raw", fake, True, None, 0)
+    status = upload_case(_entry(), "raw", fake, True, None)
 
     assert fake.keys("raw") == [
         "raw/case-law/wis-2d/100-wis-2d-256.metadata.json",
@@ -37,8 +37,22 @@ def test_stubs_only_keeps_existing_opinion_text() -> None:
 def test_stubs_only_writes_a_stub_when_no_text_is_held() -> None:
     fake = FakeS3()
 
-    status = upload_case(_entry(), "raw", fake, True, None, 0)
+    status = upload_case(_entry(), "raw", fake, True, None)
 
     stub = json.loads(fake.objects[("raw", "raw/case-law/wis-2d/100-wis-2d-256.json")])
     assert stub["citation"] == "100 Wis. 2d 256"
     assert status["has_text"] is False
+
+
+def test_courtlistener_lookup_only_trusts_an_exact_citation_match():
+    from unittest.mock import MagicMock
+
+    from tools.ingestion.ingest_case_law import search_courtlistener
+
+    response = MagicMock(status_code=200)
+    response.json.return_value = {
+        "results": [{"citation": ["999 Wis. 2d 1"], "absolute_url": "/opinion/1/other/"}]
+    }
+    session = MagicMock()
+    session.get.return_value = response
+    assert search_courtlistener("100 Wis. 2d 256", session) is None

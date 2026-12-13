@@ -7,7 +7,7 @@ what is under test is the deterministic verdict/axis logic layered on top.
 
 from dataclasses import dataclass, field
 
-from tools.ingestion.ops.run_graph_regression import (
+from tools.ingestion.dev.run_graph_regression import (
     filter_entries,
     finding_to_dict,
     grade,
@@ -359,7 +359,7 @@ def test_ungraded_rubric_case_does_not_pass():
 def test_load_imported_grades_accepts_both_shapes(tmp_path):
     import json
 
-    from tools.ingestion.ops.run_graph_regression import load_imported_grades
+    from tools.ingestion.dev.run_graph_regression import load_imported_grades
 
     a = tmp_path / "a.json"
     a.write_text(json.dumps({"gq-a": {"judge_pass": True, "judge_reason": "ok"}}))

@@ -8,22 +8,22 @@ work bucket's extracted/ artifacts instead.
 
 Usage:
     # Single document (by doc_id prefix in the raw bucket):
-    uv run tools/simulate_chunking.py statutes-70
+    uv run tools/ingestion/dev/simulate_chunking.py statutes-70
 
     # Multiple documents:
-    uv run tools/simulate_chunking.py statutes-70 statutes-74 wpam-7
+    uv run tools/ingestion/dev/simulate_chunking.py statutes-70 statutes-74 wpam-7
 
     # All statutes:
-    uv run tools/simulate_chunking.py --filter statutes-
+    uv run tools/ingestion/dev/simulate_chunking.py --filter statutes-
 
     # All documents:
-    uv run tools/simulate_chunking.py --all
+    uv run tools/ingestion/dev/simulate_chunking.py --all
 
     # Show quality report without writing files:
-    uv run tools/simulate_chunking.py statutes-70 --report-only
+    uv run tools/ingestion/dev/simulate_chunking.py statutes-70 --report-only
 
     # Custom output directory:
-    uv run tools/simulate_chunking.py statutes-70 --output-dir /tmp/chunks
+    uv run tools/ingestion/dev/simulate_chunking.py statutes-70 --output-dir /tmp/chunks
 
 Environment:
     AWS_PROFILE  (optional; uses boto3's default credential resolution)
@@ -37,7 +37,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 os.environ.setdefault("AWS_REGION", "us-east-1")
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 

@@ -8,7 +8,7 @@ import pytest
 
 from tools.ingestion.chunking import case_law as selective
 
-SAMPLES = Path(__file__).resolve().parent.parent / "chunking_test" / "samples"
+SAMPLES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "case_law_opinions"
 
 EXPECTED_TRANSITIONS = {
     "101-wis-2d-472.txt": "sustained legal-density",

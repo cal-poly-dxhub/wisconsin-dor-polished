@@ -98,12 +98,12 @@ the diagram): manifest → scraper → S3 → extract → embed (Titan v2) → l
 │   └── stacks/           # stack (root), sessions, graphrag, graphrag-messages,
 │                         #   webapp, ingestion, lambda-layers (+ helpers)
 ├── tools/                # Ingestion pipeline + build tooling
-│   ├── ingestion/        # scrape, extract, embed, load, case law
+│   ├── ingestion/        # refresh CLI, scrape, extract, embed, load, case law, FAQs
 │   │   ├── chunking/     # PDF extraction + chunking library
 │   │   ├── config/       # ingest_config.yaml + document_manifest.yaml
-│   │   ├── ops/          # one-shot maintenance scripts
-│   │   ├── scripts/      # Fargate run wrappers + FAQ sync
+│   │   ├── dev/          # accuracy and recall harnesses (engineering only)
 │   │   └── docker/       # ingestion container image
+│   ├── stack_setup.py    # bun run setup: preflight, new-account setup, data copy
 │   ├── bundle.py         # Lambda bundling script
 │   └── upload_model_configs.py  # push prompts to DynamoDB
 ├── config/               # Shared config (model prompts, inference params)

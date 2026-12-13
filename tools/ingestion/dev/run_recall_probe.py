@@ -21,7 +21,7 @@ variants over the subset of cases that carry those labels.
 Two-run workflow (mirrors run_graph_regression.py):
 
     AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 \\
-      uv run python tools/ingestion/ops/run_recall_probe.py --mode baseline \\
+      uv run python tools/ingestion/dev/run_recall_probe.py --mode baseline \\
         --graph-id g-xxxxxxxx --label "prod pre-expansion"
 
     # ... re-embed / load the graph with expanded chunks ...

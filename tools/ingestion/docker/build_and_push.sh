@@ -25,7 +25,7 @@ if [[ -z "$ECR_URI" || "$ECR_URI" == "None" ]]; then
 fi
 
 COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD)
-if [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- tools/ingestion)" ]]; then
+if [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- tools/ingestion ':!tools/ingestion/dev' ':!tools/ingestion/tests')" ]]; then
   echo "ERROR: tools/ingestion has uncommitted changes. Commit them first, so the image"
   echo "       tag names the code it was built from."
   exit 1

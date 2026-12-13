@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from tools.ingestion import extract
 
-SAMPLES = Path(__file__).resolve().parent.parent / "chunking_test" / "samples"
+SAMPLES = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "case_law_opinions"
 
 
 def _run(

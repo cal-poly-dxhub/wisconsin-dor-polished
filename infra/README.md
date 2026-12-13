@@ -44,7 +44,7 @@ pinned id, promotion and rollback are both a one-line context change.
    Scale it to 128 m-NCU for a full load; 32 is the serving floor.
 4. Validate against it without touching production:
    `NEPTUNE_GRAPH_ID=g-new` for the retrieval harness and
-   `tools/ingestion/ops/run_recall_probe.py --graph-id g-new`.
+   `tools/ingestion/dev/run_recall_probe.py --graph-id g-new`.
 5. Promote: change `neptuneGraphId` in `cdk.json` to `g-new`, commit, deploy.
    Only the Lambda env and two IAM statements change.
 6. Rollback: set `neptuneGraphId` back to the previous id and deploy again.

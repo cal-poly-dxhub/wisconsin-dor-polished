@@ -1,6 +1,6 @@
-"""ops/attach_gold_queries.py: chunk selection + idempotent attachment (no AWS)."""
+"""dev/attach_gold_queries.py: chunk selection + idempotent attachment (no AWS)."""
 
-from tools.ingestion.ops import attach_gold_queries as agq
+from tools.ingestion.dev import attach_gold_queries as agq
 
 
 def _doc(n):
