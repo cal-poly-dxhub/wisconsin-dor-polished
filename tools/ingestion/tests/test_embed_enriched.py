@@ -125,7 +125,7 @@ def test_load_embedded_docs_honors_prefix_and_extra_chunk_fields_pass_through():
     assert jobs == [("a_chunk_0000", [0.5])]
 
 
-def test_phase_9_reads_prefixed_extracted_case_law_set():
+def test_phase_9_reads_prefixed_extracted_set():
     fake = FakeS3()
     fake.put_bytes(WB, "staging/extracted/case-law-x.json", b"{}")
     fake.put_bytes(WB, "extracted/case-law-prod.json", b"{}")
@@ -133,7 +133,7 @@ def test_phase_9_reads_prefixed_extracted_case_law_set():
 
     def fake_exec(client, graph_id, query, params=None):
         queries.append((query, params))
-        if "MATCH (c:CaseLaw) RETURN" in query:
+        if "source_key IS NOT NULL" in query:
             return {"results": [{"id": "case-law-x"}, {"id": "case-law-stale"}]}
         return {"results": [{"deleted": 0}]}
 

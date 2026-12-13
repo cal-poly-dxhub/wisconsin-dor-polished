@@ -161,7 +161,7 @@ in this file: Tasks 69-76 below, plus the Sonnet 5 decision.
 | 61 | Content-gap ingestion — treaty pub + Innovation Grant FAQ (archived) |
 | 64 | Reconcile the stale-embedding backlog (archived) |
 | 65 | Document expansion — aliases in the embed input (archived; now standing behavior) |
-| 67 | Annual-refresh runbook for DOR — `docs/annual-refresh-runbook.md` |
+| 67 | Knowledge-base update procedure for DOR — `docs/update-knowledge-base.md` |
 | 68 | DOR meeting 09-17 agenda (client material, not in repo) |
 | 69 | WPAM Volume 2 + Lottery Credit forms page ingests |
 | 71 | Post-retrieval adequacy judge replaces the pre-loop scope gate |

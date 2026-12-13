@@ -14,6 +14,7 @@
     "deploy": "bun run bundle && bun run setup preflight && bun run --elide-lines=0 --filter='infra' deploy",
     "setup": "uv run python -m tools.stack_setup",
     "upload-prompts": "uv run python tools/upload_model_configs.py",
+    "refresh": "uv run python -m tools.ingestion.refresh",
     "destroy": "bun run --elide-lines=0 --filter='infra' destroy",
     "bundle": "uv run tools/bundle.py",
     "stream": "sh -c 'aws logs tail /aws/lambda/$1 --follow' --"

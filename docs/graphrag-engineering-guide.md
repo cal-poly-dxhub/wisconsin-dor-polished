@@ -877,9 +877,12 @@ On by default via `ingest_config.yaml` `alias_enrichment` (`enabled: true`,
 
 ### Cache-aware resume
 
-`extract.py`/`embed.py` skip already-processed docs unless `--force`; `--smart` only
-re-processes docs whose upstream artifact is newer than the cache. All three phases
-accept `--source-filter <prefix>` and `--cache-prefix <prefix>/` (staging runs that leave
+`extract.py`/`embed.py` process only docs whose upstream artifact is newer than their
+cache (or that have none) unless `--force`, skip the ids in `dedup/losers.json`, and
+remove the caches of docs that disappeared upstream (guarded by
+`lib/corpus.check_deletion`). Load Phase 9 removes graph documents no longer in
+`extracted/` under the same guard. All three phases accept `--source-filter` (a prefix,
+or comma-separated prefixes) and `--cache-prefix <prefix>/` (staging runs that leave
 production caches untouched). `load.py` adds `--start-phase`/`--stop-after-phase` and
 defaults `--graph-id` to `$NEPTUNE_GRAPH_ID`, which the Fargate task definition sets from
 the pinned graph — **a routine load needs no `--graph-id`**.
@@ -896,15 +899,15 @@ the pinned graph — **a routine load needs no `--graph-id`**.
 ### Running on Fargate
 
 ```bash
-./tools/ingestion/scripts/run_full_ingest.sh          # full pipeline (3 sequential tasks)
-./tools/ingestion/scripts/run_fargate.sh extract      # single phase
-./tools/ingestion/scripts/run_fargate.sh load --start-phase 5 --stop-after-phase 8
+bun run refresh run                                   # scrape, then process what changed
+bun run refresh phase extract --force                 # single phase, advanced options
+bun run refresh phase load --start-phase 5 --stop-after-phase 8
 ```
 
 The Docker image must be built `--platform linux/amd64` and **re-pushed after any change
 under `tools/ingestion/`** — the task runs the ECR image, never your filesystem. Full
-detail: [fargate-ingestion](fargate-ingestion.md). Step-by-step annual procedure:
-[annual-refresh-runbook](annual-refresh-runbook.md).
+detail: [fargate-ingestion](fargate-ingestion.md). Operator procedure:
+[update-knowledge-base](update-knowledge-base.md).
 
 ### Ops scripts (`tools/ingestion/ops/`)
 
@@ -1046,7 +1049,7 @@ _When you change a subsystem, update its section here. Companion docs:
 [auto-backfill](auto-backfill.md) (the `vector_search` stages and backfill arms),
 [chunk-quality-controls](chunk-quality-controls.md) (ingestion chunking),
 [fargate-ingestion](fargate-ingestion.md) (running the pipeline),
-[annual-refresh-runbook](annual-refresh-runbook.md) (the yearly data refresh),
+[update-knowledge-base](update-knowledge-base.md) (refreshing the corpus),
 [testing](testing.md) (what to run and update),
 [deploy](deploy.md) (deploying to a new account),
 [`infra/README.md`](../infra/README.md) (stacks and the graph pin)._

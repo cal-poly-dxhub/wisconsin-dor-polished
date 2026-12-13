@@ -40,7 +40,7 @@ pinned id, promotion and rollback are both a one-line context change.
    graph only, so add the new graph's ARN to the `neptune-graph` statement in
    `stacks/ingestion-stack.ts`, deploy, and revert that line after promotion.
    (Alternatively run `load` locally with your own credentials.)
-3. Load it: `./tools/ingestion/scripts/run_fargate.sh load --graph-id g-new`.
+3. Load it: `bun run refresh phase load --graph-id g-new --now`.
    Scale it to 128 m-NCU for a full load; 32 is the serving floor.
 4. Validate against it without touching production:
    `NEPTUNE_GRAPH_ID=g-new` for the retrieval harness and
@@ -50,7 +50,7 @@ pinned id, promotion and rollback are both a one-line context change.
 6. Rollback: set `neptuneGraphId` back to the previous id and deploy again.
    Keep the old graph alive for about a week before deleting it.
 
-A routine load needs none of this: `run_fargate.sh load` with no `--graph-id`
+A routine load needs none of this: a load with no `--graph-id`
 targets the pinned graph, because `load.py` defaults to `$NEPTUNE_GRAPH_ID` from
 the task definition.
 

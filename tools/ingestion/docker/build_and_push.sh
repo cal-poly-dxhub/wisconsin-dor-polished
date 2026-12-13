@@ -1,66 +1,49 @@
 #!/bin/bash
-# Build the ingestion Docker image and push it to ECR.
+# Build the ingestion image and push it to the stack's ECR repository.
 #
-# Usage:
-#   ./build_and_push.sh
+# The image is tagged `latest` (what the Fargate task runs) and `git-<commit>`,
+# so `bun run refresh` can tell whether the pushed image matches the code.
 #
-# Prerequisites:
-#   - Docker running locally
-#   - AWS credentials configured (set AWS_PROFILE, or use the default profile)
-#   - CDK stack deployed (to create the ECR repository)
+# Requires Docker, AWS credentials (AWS_PROFILE or the default chain), and a
+# deployed stack. AWS_REGION defaults to us-east-1, STACK_NAME to
+# WisconsinBotGraphRAG.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# SCRIPT_DIR is tools/ingestion/docker → repo root is three levels up.
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# AWS profile: honors AWS_PROFILE, falls back to the CLI's "default" profile.
-PROFILE="${AWS_PROFILE:-default}"
 REGION="${AWS_REGION:-us-east-1}"
 STACK_NAME="${STACK_NAME:-WisconsinBotGraphRAG}"
 
-# Get ECR repository URI from nested stack outputs
-echo "Fetching ECR repository URI..."
-NESTED_OUTPUTS=$(aws cloudformation describe-stacks \
-  --profile "$PROFILE" \
+ECR_URI=$(aws cloudformation describe-stacks \
+  --stack-name "$STACK_NAME" \
   --region "$REGION" \
-  --query "Stacks[?contains(StackName, 'IngestionStack')].Outputs[]" \
-  --output json)
-
-ECR_URI=$(echo "$NESTED_OUTPUTS" | python3 -c "
-import sys, json
-outputs = json.load(sys.stdin)
-for o in outputs:
-    if o['OutputKey'] == 'EcrRepositoryUri':
-        print(o['OutputValue'])
-        break
-")
-
-if [[ -z "$ECR_URI" ]]; then
-  echo "ERROR: Could not find ECR repository URI. Is the stack deployed?"
+  --query "Stacks[0].Outputs[?OutputKey=='IngestionRepositoryUri'].OutputValue" \
+  --output text)
+if [[ -z "$ECR_URI" || "$ECR_URI" == "None" ]]; then
+  echo "ERROR: stack $STACK_NAME in $REGION has no IngestionRepositoryUri output. Deploy it first."
   exit 1
 fi
 
-ACCOUNT_ID=$(echo "$ECR_URI" | cut -d. -f1)
-REGISTRY="$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com"
+COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD)
+if [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- tools/ingestion)" ]]; then
+  echo "ERROR: tools/ingestion has uncommitted changes. Commit them first, so the image"
+  echo "       tag names the code it was built from."
+  exit 1
+fi
 
-echo "ECR URI: $ECR_URI"
-echo ""
+REGISTRY="${ECR_URI%%/*}"
+echo "Repository: $ECR_URI"
+echo "Commit:     $COMMIT"
 
-# Authenticate Docker with ECR
-echo "Logging in to ECR..."
-aws ecr get-login-password --region "$REGION" --profile "$PROFILE" | \
+aws ecr get-login-password --region "$REGION" | \
   docker login --username AWS --password-stdin "$REGISTRY"
 
-# Build the image from repo root (Dockerfile references tools/ paths)
-echo ""
-echo "Building Docker image..."
-docker build --platform linux/amd64 -t wis-dor-ingestion:latest -f "$SCRIPT_DIR/Dockerfile" "$REPO_ROOT"
+docker build --platform linux/amd64 \
+  --label "org.opencontainers.image.revision=$COMMIT" \
+  -t "$ECR_URI:latest" -t "$ECR_URI:git-$COMMIT" \
+  -f "$SCRIPT_DIR/Dockerfile" "$REPO_ROOT"
 
-# Tag and push
-echo ""
-echo "Pushing to ECR..."
-docker tag wis-dor-ingestion:latest "$ECR_URI:latest"
+docker push "$ECR_URI:git-$COMMIT"
 docker push "$ECR_URI:latest"
 
-echo ""
-echo "Done! Image pushed to: $ECR_URI:latest"
+echo "Pushed $ECR_URI:latest (git-$COMMIT)"

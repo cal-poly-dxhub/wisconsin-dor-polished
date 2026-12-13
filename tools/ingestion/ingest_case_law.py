@@ -896,7 +896,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Single-pass case law ingestion: extract → enrich → dedup → upload"
     )
-    parser.add_argument("--bucket", required=True, help="S3 raw bucket")
+    parser.add_argument("--bucket", help="raw bucket (default: the stack's)")
     parser.add_argument("--from-s3", action="store_true", help="Read statute PDFs from S3")
     parser.add_argument("--state-laws-dir", type=Path, default=STATE_LAWS_DIR)
     parser.add_argument(
@@ -924,8 +924,7 @@ def main():
     )
     parser.add_argument(
         "--work-bucket",
-        default="wis-work-bucket-c8e69250",
-        help="Work bucket with extracted/ cache",
+        help="work bucket with the extracted/ cache (default: the stack's)",
     )
     parser.add_argument(
         "--no-cache", action="store_true", help="Skip S3 cache, force CL lookup for all"
@@ -947,6 +946,12 @@ def main():
     )
     parser.add_argument("--region", default=os.environ.get("AWS_REGION", "us-east-1"))
     args = parser.parse_args()
+    # Imported here: extract.py imports this module inside the Fargate image,
+    # which does not ship tools/stack_setup.py.
+    from tools.stack_setup import stack_bucket
+
+    args.bucket = args.bucket or stack_bucket("GraphRAGRawBucketName")
+    args.work_bucket = args.work_bucket or stack_bucket("GraphRAGWorkBucketName")
 
     token = os.environ.get("COURTLISTENER_TOKEN", "")
     if not token and not args.stubs_only and not args.dry_run:
@@ -1174,13 +1179,7 @@ def main():
     logger.info(f"  Metadata stubs only:            {s['stub']}")
     logger.info(f"Progress saved to {PROGRESS_FILE}")
     logger.info("")
-    logger.info("Next steps:")
-    logger.info(
-        "  1. Run extraction:  ./tools/ingestion/scripts/run_fargate.sh extract --source-filter case-law --force"
-    )
-    logger.info(
-        "  2. Run load:        ./tools/ingestion/scripts/run_fargate.sh load --start-phase 1 --stop-after-phase 2"
-    )
+    logger.info("Next step: bun run refresh run (extracts, embeds and loads the new cases)")
 
 
 if __name__ == "__main__":

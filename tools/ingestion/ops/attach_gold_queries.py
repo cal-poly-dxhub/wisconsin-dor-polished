@@ -40,7 +40,8 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../.."))
 
-from tools.ingestion import embed as embed_mod
+from tools.ingestion import embed as embed_mod  # noqa: E402
+from tools.stack_setup import stack_bucket  # noqa: E402
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -206,7 +207,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--work-bucket", required=True)
+    parser.add_argument("--work-bucket", help="work bucket (default: the stack's)")
     parser.add_argument("--cache-prefix", default="", help="e.g. 'staging/'")
     parser.add_argument("--eval-yaml", default="tools/ingestion/tests/recall_eval_queries.yaml")
     parser.add_argument("--config", default="tools/ingestion/config/ingest_config.yaml")
@@ -216,6 +217,7 @@ def main():
     parser.add_argument("--reset", action="store_true", help="Clear existing gold_queries first")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    args.work_bucket = args.work_bucket or stack_bucket("GraphRAGWorkBucketName")
 
     config = embed_mod.load_config(args.config)
     model_id = config.get("bedrock_embed_model", "amazon.titan-embed-text-v2:0")

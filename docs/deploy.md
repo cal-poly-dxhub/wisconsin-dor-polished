@@ -130,9 +130,11 @@ The export is about 1.7 GB: the source documents, the extraction and embedding c
 the FAQ files and the FAQ link table. `sync-faqs` indexes the FAQ files into the FAQ
 knowledge base and waits for it to finish.
 
-Without an existing deployment to copy from, build the corpus from the sources instead
-(see the annual refresh runbook, `docs/annual-refresh-runbook.md`) and then continue with
-step 9.
+Without an existing deployment to copy from, skip the export and import, push the image
+(step 9), and run `bun run refresh run --now` instead of step 10. It downloads every
+source and builds the corpus from scratch, which takes several hours and costs roughly
+$30 to $60 in model calls. Court decisions are added separately; see
+[Updating the knowledge base](update-knowledge-base.md#court-decisions).
 
 ### 9. Push the ingestion image
 
@@ -141,18 +143,18 @@ tools/ingestion/docker/build_and_push.sh
 ```
 
 Ingestion runs on Fargate from this image. Rebuild and push it whenever anything under
-`tools/ingestion/` changes.
+`tools/ingestion/` changes; the script refuses to build uncommitted ingestion code.
 
 ### 10. Load the graph
 
 ```bash
-tools/ingestion/scripts/run_fargate.sh load
-aws logs tail /ecs/wis-dor-ingestion --follow
+bun run refresh phase load --now
 ```
 
 The load reads the embeddings copied in step 8 and writes every document, chunk and
-citation into the graph. It takes one to two hours. When the task stops with exit code 0,
-scale the graph down to its normal size:
+citation into the graph, streaming the task's log as it goes. It takes one to two hours.
+`--now` lets it run during business hours, which is fine before anyone uses the new
+deployment. When it finishes, scale the graph down to its normal size:
 
 ```bash
 aws neptune-graph update-graph --graph-identifier <graph-id> --provisioned-memory 32
@@ -204,8 +206,9 @@ instances keep the previous prompts until Lambda replaces them.
 
 **Ingestion code changes**
 
-Push a new image with `tools/ingestion/docker/build_and_push.sh`. Fargate tasks always
-pull the latest image.
+Commit, then push a new image with `tools/ingestion/docker/build_and_push.sh`. Fargate
+tasks run the latest pushed image, and `bun run refresh` refuses to start until the
+image matches the code.
 
 ## Optional settings
 

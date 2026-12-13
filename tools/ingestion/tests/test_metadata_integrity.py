@@ -5,7 +5,7 @@ lost and stop deleted dedup losers from being resurrected:
 
   - load.load_embedded_docs overlays document-level fields from extracted/
     (never chunks/embeddings), skips ids in dedup/losers.json
-  - embed --smart metadata-only refresh: identical chunk inputs → no Titan
+  - embed metadata-only refresh: identical chunk inputs → no Titan
     calls, fresh metadata + existing vectors; any chunk delta → full re-embed
   - load Phase 2 case-law title sink guard (three bad shapes)
   - load Phase 10 integrity assertion (doubled titles → non-zero exit)
@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 
 from tools.ingestion import embed, load
+from tools.ingestion.lib import corpus
 from tools.ingestion.tests.fake_s3 import FakeS3
 
 WB = "work"
@@ -162,7 +163,7 @@ def test_phase_9_deletes_recorded_losers_of_any_label():
 
     def fake_exec(client, graph_id, query, params=None):
         queries.append((query, params))
-        if "MATCH (c:CaseLaw) RETURN" in query:
+        if "source_key IS NOT NULL" in query:
             return {"results": []}
         return {"results": [{"deleted": 1}]}
 
@@ -174,8 +175,39 @@ def test_phase_9_deletes_recorded_losers_of_any_label():
     assert "DETACH DELETE ch, d" in loser_q[0][0]
 
 
+def _sweep(extracted_ids, graph_ids, **kwargs):
+    fake = FakeS3()
+    for doc_id in extracted_ids:
+        _put(fake, f"extracted/{doc_id}.json", {})
+    purged = []
+
+    def fake_exec(client, graph_id, query, params=None):
+        if "source_key IS NOT NULL" in query:
+            return {"results": [{"id": i} for i in graph_ids]}
+        if params and "ids" in params:
+            purged.extend(params["ids"])
+            return {"results": [{"deleted": len(params["ids"])}]}
+        return {"results": [{"deleted": 0}]}
+
+    with patch.object(load, "s3", fake), patch.object(load, "execute_query", side_effect=fake_exec):
+        load.phase_9_cleanup(None, "g", WB, None, **kwargs)
+    return purged
+
+
+def test_phase_9_removes_documents_no_longer_extracted():
+    live = [f"news_pages-{i}" for i in range(100)]
+    assert _sweep(live, [*live, "news_pages-retired"]) == ["news_pages-retired"]
+
+
+def test_phase_9_refuses_to_remove_most_of_the_graph():
+    graph = [f"news_pages-{i}" for i in range(100)]
+    with pytest.raises(corpus.MassDeletionRefused):
+        _sweep(graph[:10], graph)
+    assert len(_sweep(graph[:10], graph, allow_mass_delete=True)) == 90
+
+
 # --------------------------------------------------------------------------- #
-# 3. embed --smart metadata-only refresh
+# 3. embed metadata-only refresh
 # --------------------------------------------------------------------------- #
 def _extracted_from(embedded: dict, **overrides) -> dict:
     """The extracted/ copy: same chunk texts, no embeddings, fresh metadata."""

@@ -22,6 +22,7 @@ export class IngestionStack extends cdk.NestedStack {
   public readonly taskDefinition: ecs.FargateTaskDefinition;
   public readonly subnetIds: string;
   public readonly securityGroupId: string;
+  public readonly repositoryUri: string;
 
   constructor(scope: Construct, id: string, props: IngestionStackProps) {
     super(scope, id, props);
@@ -110,7 +111,7 @@ export class IngestionStack extends cdk.NestedStack {
           'neptune-graph:DeleteDataViaQuery',
         ],
         // Scoped to the pinned graph only. Loading a NOT-yet-promoted graph
-        // from Fargate (`run_fargate.sh load --graph-id g-new`) therefore needs
+        // from Fargate (`bun run refresh phase load --graph-id g-new`) therefore needs
         // that graph's ARN added here for the duration of the blue/green load
         // — see the blue/green section of infra/README.md.
         resources: [
@@ -140,8 +141,8 @@ export class IngestionStack extends cdk.NestedStack {
         RAW_BUCKET: props.rawBucketName,
         WORK_BUCKET: props.workBucketName,
         // load.py falls back to this when `--graph-id` is omitted, so a routine
-        // `run_fargate.sh load` lands on the pinned graph. `--graph-id` (which
-        // run_fargate.sh forwards as the GRAPH_ID container override) still wins.
+        // load lands on the pinned graph. `--graph-id` (which `refresh phase`
+        // forwards as the GRAPH_ID container override) still wins.
         NEPTUNE_GRAPH_ID: props.neptuneGraphId,
         MAX_WORKERS: '3',
         // TEXTRACT_STAGING_BUCKET is intentionally NOT set, and the role grants
@@ -160,22 +161,6 @@ export class IngestionStack extends cdk.NestedStack {
 
     this.subnetIds = vpc.publicSubnets.map((s) => s.subnetId).join(',');
     this.securityGroupId = securityGroup.securityGroupId;
-
-    // Read by run_fargate.sh and build_and_push.sh (cluster and task
-    // definition ARNs are root-stack outputs).
-    new cdk.CfnOutput(this, 'SubnetIds', {
-      value: vpc.publicSubnets.map((s) => s.subnetId).join(','),
-      description: 'Public subnet IDs for Fargate tasks',
-    });
-
-    new cdk.CfnOutput(this, 'SecurityGroupId', {
-      value: securityGroup.securityGroupId,
-      description: 'Security group ID for Fargate tasks',
-    });
-
-    new cdk.CfnOutput(this, 'EcrRepositoryUri', {
-      value: repository.repositoryUri,
-      description: 'ECR repository URI for ingestion images',
-    });
+    this.repositoryUri = repository.repositoryUri;
   }
 }

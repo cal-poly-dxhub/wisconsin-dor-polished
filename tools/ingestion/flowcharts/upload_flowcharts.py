@@ -27,6 +27,8 @@ import os
 
 import boto3
 
+from tools.stack_setup import stack_bucket
+
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
@@ -52,9 +54,10 @@ def _validate(path: str) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--raw-bucket", required=True, help="S3 raw bucket to upload sidecars to")
+    ap.add_argument("--raw-bucket", help="raw bucket to upload to (default: the stack's)")
     ap.add_argument("--dry-run", action="store_true", help="Show what would upload; write nothing")
     args = ap.parse_args()
+    args.raw_bucket = args.raw_bucket or stack_bucket("GraphRAGRawBucketName")
 
     paths = sorted(glob.glob(os.path.join(DATA_DIR, "*.json")))
     if not paths:

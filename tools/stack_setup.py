@@ -72,6 +72,11 @@ def stack_outputs(name: str | None = None) -> dict[str, str]:
     return {o["OutputKey"]: o["OutputValue"] for o in stacks["Stacks"][0].get("Outputs", [])}
 
 
+def stack_bucket(output_key: str) -> str:
+    """A bucket name from the stack outputs, e.g. GraphRAGRawBucketName."""
+    return require_outputs(output_key)[output_key]
+
+
 def require_outputs(*keys: str) -> dict[str, str]:
     outputs = stack_outputs()
     missing = [k for k in keys if not outputs.get(k)]

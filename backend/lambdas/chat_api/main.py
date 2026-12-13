@@ -1144,6 +1144,8 @@ def ingest_handler() -> dict[str, Any]:
                     "framework_id": cat_meta["framework_id"],
                     "authority_level": cat_meta["authority_level"],
                     "category": category,
+                    # Not in the manifest, so the refresh's prune step must keep it.
+                    "origin": "admin-ingest",
                 }
                 if title_override:
                     metadata["title"] = title_override
