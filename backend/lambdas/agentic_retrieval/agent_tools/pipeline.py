@@ -1,7 +1,7 @@
 """Pipeline runner for vector_search's composable stages.
 
 Wires the stage modules in ``agent_tools/stages/`` together in order and
-assembles the model-facing result dict. See docs/auto-backfill.md for the
+assembles the model-facing result dict. See docs/architecture.md ("The vector_search pipeline") for the
 stage-by-stage description.
 """
 

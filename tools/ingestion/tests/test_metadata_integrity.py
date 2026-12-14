@@ -1,4 +1,4 @@
-"""Ingestion metadata integrity (docs/tasks.md Task 64 remediation).
+"""Ingestion metadata integrity (docs/internal/tasks.md Task 64 remediation).
 
 Covers the four mechanisms that stop extract-time metadata fixes from being
 lost and stop deleted dedup losers from being resurrected:

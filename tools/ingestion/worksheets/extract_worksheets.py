@@ -13,16 +13,15 @@ Everything else is plumbing we deliberately drop: the hidden ``CoMuniData``
 county/municipality lookup table (~1,900 rows of VLOOKUP fodder), per-row
 ``=SUM(K12,L12)`` totals, and cross-sheet ``='PE-606'!J4`` cell references.
 
-This is an OFFLINE step run at the annual content refresh. It reads each
+This is a local step, run when DOR reissues the forms. It reads each
 ``.xlsx`` and emits a structured JSON sidecar to
 ``s3://{raw-bucket}/worksheets/{worksheet_id}.json`` (or a local dir with
-``--out-dir``). The retrieval-side ``list_worksheet_lines`` /
-``get_worksheet_line`` tools read that JSON — no spreadsheet engine ships to
+``--out-dir``). The retrieval-side ``list_worksheets`` /
+``get_worksheet`` tools read that JSON — no spreadsheet engine ships to
 the Lambda, and formulas are described, never evaluated.
 
 Usage:
-    uv run python -m tools.ingestion.worksheets.extract_worksheets \\
-        --raw-bucket wis-raw-bucket-c8e69250            # download from S3 + upload JSON
+    uv run python -m tools.ingestion.worksheets.extract_worksheets   # the stack's raw bucket
     uv run python -m tools.ingestion.worksheets.extract_worksheets \\
         --local-dir /tmp/wsxlsx --out-dir /tmp/wsjson   # local files, local output
 """

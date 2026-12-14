@@ -1,131 +1,191 @@
-# Testing Guide
+# Testing
 
-Single source of truth for where tests live, how to run them, and — most
-importantly — **which tests to update when you change something**. If you
-change behavior anywhere in this repo, find your change in the "When you
-change X" table below before you consider the work done.
+The repository has offline unit suites for the Python code, the frontend and the CDK app, and
+two harnesses in `tools/ingestion/dev/` that run against AWS and are started by hand. The unit suites gate every change; the harnesses measure
+answer accuracy and retrieval recall when a change could move them.
 
-## How to run everything
+## Running the unit suites
+
+From the repository root:
 
 ```bash
-uv run pytest        # all Python tests (backend lambdas, layers, ingestion)
-bun run test         # all JS/TS tests (frontend bun tests + infra Jest)
-uvx ruff check backend tools   # Python lint
-cd frontend && bun run lint    # TS/JS lint (there is no repo-root eslint config)
+bun run pytest   # every Python suite (same as: uv run pytest)
+bun run test     # frontend (bun test) and infra (Jest)
 ```
 
-Two commands need extra flags:
+One suite at a time:
 
 ```bash
-# chat_api tests need the chat-api dependency group (Powertools) plus pyyaml:
-uv run --group chat-api --with pyyaml pytest backend/lambdas/chat_api -q
-
-# frontend only:
-cd frontend && bun test src     # all green as of 2026-10-10
+uv run pytest backend/lambdas/agentic_retrieval/tests
+uv run pytest backend/lambdas/chat_api
+uv run pytest tools/ingestion/tests
+uv run pytest backend/lambdas/agentic_retrieval/tests/test_adequacy_judge.py -k fails_open
+cd frontend && bun test src
+cd infra && bun run test
 ```
 
-Both suites must be fully green before merging. **The unit suites have no known-flaky
-tests** — a red unit test means the code or the test is wrong. The *live-AWS accuracy
-harness* is a different matter; see below.
+Pytest settings live in the root `pyproject.toml`: `testpaths = ["backend", "tools"]` and
+`pythonpath = ["backend/layers", "backend/lambdas/websocket", "tools"]`. `uv` installs every
+dependency group by default (`default-groups = "all"`), so the chat API's Powertools and the
+ingestion libraries are present without extra flags.
 
-## The graph-regression harness (not a unit test)
-
-`tools/ingestion/dev/run_graph_regression.py` runs the **65-case** golden set in
-`tools/ingestion/tests/graph_regression_queries.yaml` end to end against the live Neptune
-graph and Bedrock, grading each answer against its rubric. It costs real money and takes
-tens of minutes, so it is a gate you run deliberately, not part of `uv run pytest`.
+Lint is separate:
 
 ```bash
-uv run python tools/ingestion/dev/run_graph_regression.py --mode baseline
-uv run python tools/ingestion/dev/run_graph_regression.py --mode after
+uv run ruff check .
+uv run ruff format --check .
+cd frontend && bun run lint
+```
+
+## What each suite covers
+
+| Suite | Location | Runner | Covers |
+| --- | --- | --- | --- |
+| Agentic retrieval | `backend/lambdas/agentic_retrieval/tests/` | pytest | The research loop, tool definitions and execution, adequacy judge, flowchart router and sidecars, worksheets, statute link repair, case-law lookup, FAQ handling, Neptune client, tracing, prompt pins, retrieval config schema |
+| Chat API | `backend/lambdas/chat_api/test_*.py` | pytest | Sessions, history, feedback, admin routes, ingest categories |
+| WebSocket handlers | `backend/lambdas/websocket/test_websocket.py` | pytest | `$connect` token verification and session binding, `$disconnect` |
+| Shared layers | `backend/layers/test_*.py` | pytest | WebSocket message models, the sender, error reporting |
+| Ingestion | `tools/ingestion/tests/` | pytest | Chunkers, extraction, boilerplate and table-of-contents detection, aliases, embedding input, load phases, metadata integrity, scraper, case law, refresh safety checks, and the accuracy harness's grader |
+| Setup CLI | `tools/test_stack_setup.py` | pytest | `bun run setup` checks such as the allowed-origins validation |
+| Frontend | `frontend/src/**/test/*.test.ts(x)` and a few files beside their source | `bun test src` | Components, hooks (including the WebSocket message handler), stores, admin pages |
+| Infra | `infra/test/infra.test.ts` | Jest | Synth assertions: no graph resource in the stack, the required `neptuneGraphId` pin, SSO, the Admins group, cost alarms |
+
+No unit test calls AWS. Module-level boto3 clients are patched at import; the
+`fresh_modules` fixture in `backend/lambdas/agentic_retrieval/tests/conftest.py` re-imports
+the retrieval package with clients mocked and restores `sys.modules` afterwards.
+`tools/ingestion/tests/fixtures/` holds sample inputs (case-law opinion text) and contains
+no tests.
+
+## Where to add a test
+
+| Change | Tests |
+| --- | --- |
+| Research loop or handler (`loop/`, `handler.py`) | `agentic_retrieval/tests/test_handler.py` |
+| Tools (`agent_tools/`) | `test_tools.py`; `test_pipeline.py` for stage order |
+| Adequacy judge (`adequacy_judge.py`) | `test_adequacy_judge.py`, then the `scope` slice of the accuracy harness |
+| Flowcharts (`flowchart_router.py`, `flowcharts.py`, `tools/ingestion/flowcharts/data/`) | `test_flowchart_router.py`, `test_flowchart_loop.py`, `test_flowcharts.py` |
+| Statute link pages (`loop/link_repair.py`) | `test_link_repair.py`, `test_statute_section_pages.py` |
+| Worksheets (`worksheets.py`) | `test_worksheets.py` |
+| Prompts (`config/model_configs.toml`) | `test_prompt.py` pins required phrases; change a pin deliberately rather than delete it |
+| WebSocket messages | `backend/layers/test_websocket_utils.py` and `frontend/src/hooks/test/use-websocket-chat.test.tsx` |
+| Ingestion (`tools/ingestion/`) | the matching file in `tools/ingestion/tests/` |
+| CDK stacks | `infra/test/infra.test.ts`, and `cdk diff` before deploying |
+| Frontend | a `test/` directory beside the changed file |
+
+Lambda bundles exclude `tests/`, `conftest.py` and `test_*.py` (`tools/bundle.py`), so test
+files never ship.
+
+## Accuracy harness
+
+`tools/ingestion/dev/run_graph_regression.py` runs the 65 questions in
+`tools/ingestion/tests/graph_regression_queries.yaml` through the real retrieval path: the
+research loop, the adequacy judge, and a non-streaming answer. **It calls Bedrock (Claude
+Sonnet and Haiku) for every question and queries the live graph, so each run costs money and
+takes tens of minutes.** It is not part of `uv run pytest`.
+
+### Environment
+
+The harness imports the retrieval Lambda's code and reads the same environment variables.
+Take the values from the stack outputs
+(`aws cloudformation describe-stacks --stack-name <stack> --query "Stacks[0].Outputs"`):
+
+| Variable | Stack output |
+| --- | --- |
+| `NEPTUNE_GRAPH_ID` | `GraphRAGNeptuneGraphId` (or a staging graph's id) |
+| `RAW_BUCKET` | `GraphRAGRawBucketName` |
+| `FAQ_KNOWLEDGE_BASE_ID` | `GraphRAGFaqKnowledgeBaseId` |
+| `FAQ_URL_TABLE_NAME` | `GraphRAGFaqUrlTableName` |
+| `MODEL_CONFIG_TABLE_NAME` | `ModelConfigTableName` |
+
+Without `MODEL_CONFIG_TABLE_NAME` the prompts come from the Lambda's built-in fallback copy.
+Set `AWS_PROFILE` and `AWS_REGION` as for any other command.
+
+### Running
+
+```bash
+uv run python tools/ingestion/dev/run_graph_regression.py --mode baseline --workers 6 --no-judge
+# ... make the change ...
+uv run python tools/ingestion/dev/run_graph_regression.py --mode after --workers 6 --no-judge
 uv run python tools/ingestion/dev/run_graph_regression.py --compare-only
 ```
 
-Useful flags: `--tags scope` (run one cheap slice), `--ids a,b`, `--only <queryId>`,
-`--workers 4` (4–6 is safe for Bedrock rate limits; results checkpoint as they complete),
-`--no-resume`, `--out <path>`, `--regrade` (re-grade a saved run against the current YAML
-with no re-run; honors `--out`), `--phase-b-only` (re-run only Phase B + the judge against
-a saved run's stored answer context), and `--candidate-answerstream` /
-`--candidate-agenticretrieval` (inject the LOCAL `config/model_configs.toml` prompt so you
-can test a prompt edit before pushing it to DynamoDB).
+`--mode baseline` writes `graph_regression_baseline.json` and `--mode after` writes
+`graph_regression_after.json`, both in `tools/ingestion/dev/` and not committed.
+`--compare-only` reads the two and reports, per question, documents cited, dropped and added,
+research turns, lost `must_cite` documents, newly invented case citations and adequacy-verdict
+flips, then the number of regressions.
 
-**Free grading (the standard workflow).** Run with `--workers 6 --no-judge` (skips the paid
-Bedrock grader), `--export-rubrics` to write each answer and its rubric to a file, grade
-those in Claude Code subagents, then merge the grades back with `--regrade --import-grades`.
-The grader appends the clarification
-block to the answer text before grading, so a CLARIFY case is graded the way the UI shows it.
-
-**Known-flaky and known-red cases** — do not treat these as a clean signal:
-
-| Case | Status |
+| Option | Effect |
 | --- | --- |
-| `gq-full-value-annual` | **Flaky.** The maintenance-vs-revaluation material is in the graph (WPAM Ch. 4, pp. 59–61) but vector search often prefers the § 70.05(5) compliance chunks in Ch. 6. A ranking miss on a manual chunk — manuals are not alias-enriched by design, so the gold-query lever does not apply. This is the one stable delta between recent runs. |
-| `gq-prior-year-roll` | **Flaky.** Flips between runs on judge/ranking noise. |
-| `gq-bor-interpreter-waiver` | **Never passes, by design.** It is a DOR *content* question, not a retrieval bug: § 70.47(8m) is a hearing waiver, not an interpreter provision, and § 70.47 has no interpreter requirement. It stays red until DOR confirms the intended reference. |
+| `--workers N` | Run N questions at once (default 1). 4 to 6 stays inside Bedrock rate limits. |
+| `--tags a,b` | Only questions carrying one of these tags, e.g. `--tags scope` for the 16 ANSWER / CLARIFY / DECLINE cases |
+| `--ids a,b` | Only these question ids (combines with `--tags`) |
+| `--only <id>` | Run one question, print the result, write nothing |
+| `--out <path>` | Write to, or regrade, a different results file |
+| `--no-resume` | Rerun every question; by default a run resumes from its saved results |
+| `--no-judge` | Skip the paid Bedrock rubric grader; rubric cases stay ungraded |
+| `--candidate-agenticretrieval [toml]` | Use the research-loop prompt from local `config/model_configs.toml` instead of DynamoDB |
+| `--candidate-answerstream [toml]` | Same for the answer prompt |
+| `--phase-b-only` | With `--candidate-answerstream`, rerun only answer generation and grading on a saved run's stored context |
+| `--regrade` | Regrade a saved run against the current YAML without rerunning it |
 
-Related harnesses in the same directory: `run_recall_probe.py` (raw vector recall@10/30 and
-MRR against any graph id, baseline vs after).
+### Grading
 
-## Test map
+A question passes when all of these hold:
 
-| Area | Test location | Runner | Notes |
-|------|--------------|--------|-------|
-| Agentic retrieval Lambda | `backend/lambdas/agentic_retrieval/tests/` | pytest | **About 30 `test_*.py` files** plus `conftest.py` — roughly one per source module, incl. `test_adequacy_judge.py`, `test_flowchart_router.py`, `test_flowchart_loop.py`, `test_flowcharts.py`, `test_link_repair.py`, `test_statute_section_pages.py`, `test_grounding.py`, `test_url_guard.py`, `test_worksheets.py`, `test_pipeline.py`, `test_statute_backfill.py`, `test_caselaw_backfill.py`, `test_wpam_dedup.py`, `test_config_validator.py`, `test_retrieval_toml_schema.py`. `conftest.py` provides the `fresh_modules` fixture for re-importing modules with AWS clients mocked. |
-| Chat API Lambda | `backend/lambdas/chat_api/test_chat_api.py`, `test_ingest_categories.py` | pytest | Needs the `chat-api` dependency group: `uv run --group chat-api --with pyyaml pytest backend/lambdas/chat_api -q` |
-| WebSocket handlers | `backend/lambdas/websocket/test_websocket.py` | pytest | `$connect` (token verification, ownership bind) / `$disconnect` |
-| Shared layers | `backend/layers/test_*.py` | pytest | `chat_contracts` models, `websocket_utils` models + sender + `report_error` |
-| Ingestion pipeline | `tools/ingestion/tests/` | pytest | **About 28 test files**: chunkers, extractors, boilerplate/TOC (incl. `test_wpam_toc_heuristic.py`, the Task 72 guard), aliases + enrich policy, metadata integrity, `load.py` graph-id default, Textract staging bucket, scraper authority, case law, FAQ URL map, and `test_graph_regression_grade.py` (grades the harness grader itself). This dir **is** a package (`__init__.py`) — unlike the lambda test dirs. Also holds the harness YAMLs. |
-| Chunking fixtures | `tools/ingestion/tests/fixtures/case_law_opinions/` | fixture data | Real case-law opinion `.txt` files used as chunker inputs. It is **not** a test directory — there are no `test_*.py` files in it and pytest collects nothing; it is the sample corpus the ingestion tests read from. |
-| Engineering harnesses | `tools/ingestion/dev/` | manual | Live-AWS harnesses (`run_graph_regression.py`, `run_recall_probe.py`, `diversity_probe.py`); pytest collects nothing there. |
-| Frontend | `frontend/src/**/test/*.test.ts(x)` | `bun test src` (via `bun run test`) | About 28 test files, almost all in `test/` directories next to the code under test. All green as of 2026-10-10. |
-| Infra (CDK) | `infra/test/infra.test.ts` | Jest (via `bun run test`) | Synth-level assertions on stack resources |
+- every document in its `must_cite` list is cited (a nested list accepts any one of its documents);
+- the answer meets its `rubric`, a written pass/fail criterion, as judged against the rubric only;
+- every case-law document it cites exists in the graph;
+- the adequacy judge's verdict matches `expected_verdict`, and the clarification axis matches
+  `expected_clarification_axis`, where the question sets them.
 
-Pytest configuration lives in the root `pyproject.toml` — just `testpaths =
-["backend", "tools"]` and `pythonpath = ["backend/layers",
-"backend/lambdas/websocket", "tools"]` (no `addopts`). The **lambda** test dirs
-(`agentic_retrieval/tests/`, `chat_api/`, `websocket/`) are NOT packages — pytest
-adds them to `sys.path` per-directory via conftest files. `tools/ingestion/tests/`
-is the exception: it *is* a package (`__init__.py`).
+`must_contain` and `must_not_contain` patterns are recorded but do not decide the grade.
 
-## When you change X, update Y
+The rubric can be graded by the built-in Bedrock grader (Claude Sonnet, on by default) or
+outside the harness at no Bedrock cost. To grade outside:
 
-| Change | Tests to update / add |
-|--------|----------------------|
-| Agentic loop behavior (`loop/phase_a.py`, `loop/phase_b.py`, `handler.py`) | `agentic_retrieval/tests/test_handler.py` |
-| Agent tools (`agent_tools/definitions.py`, `agent_tools/executor.py`) | `tests/test_tools.py`; `tests/test_pipeline.py` for stage order |
-| Adequacy judge (`adequacy_judge.py`) — verdicts, guards, `resolve_pending_clarification` | `tests/test_adequacy_judge.py`; the judge's effect on answers is gated by `run_graph_regression.py --tags scope` |
-| Flowchart router / sidecars (`flowchart_router.py`, `flowcharts.py`, `tools/ingestion/flowcharts/data/*.json`) | `tests/test_flowchart_router.py`, `test_flowchart_loop.py`, `test_flowcharts.py`. These guard **structure only** — they cannot catch a stale WPAM page anchor or an outdated branch, which is why the annual refresh has a manual re-verify step |
-| Statute link pages (`loop/link_repair.py`, `phase_b.statute_section_pages`) | `tests/test_link_repair.py`, `tests/test_statute_section_pages.py` |
-| Worksheets (`worksheets.py`) | `tests/test_worksheets.py` |
-| Alias enrichment / `EnrichPolicy` (`tools/ingestion/lib/aliases.py`, `extract.py`, `embed.py`) | `tools/ingestion/tests/test_aliases.py`, `test_embed_enriched.py`, `test_extract_aliases_backfill.py` |
-| Loader phases / metadata overlay (`tools/ingestion/load.py`) | `tools/ingestion/tests/test_metadata_integrity.py`, `test_load_authority_default.py`, `test_load_chunk_citations.py`, `test_load_graph_id_default.py` |
-| Neptune queries (`graph/neptune_client.py`) | `tests/test_neptune_client.py` |
-| Citation cards / doc building (`rag_documents.py`, `case_law.py`) | `tests/test_rag_documents.py`, `tests/test_case_law.py`, `tests/test_case_opinion.py` |
-| FAQ handling (`faq.py`) | `tests/test_faq.py` |
-| System prompt (`config/model_configs.toml` → `agenticRetrieval`) | `tests/test_prompt.py` pins load-bearing phrases — update the pins deliberately, don't delete them |
-| Tracing / trace summaries | `tests/test_tracing.py`, `tests/test_trace_summaries.py` |
-| **WebSocket message shapes** | Three places, always together: `backend/layers/websocket_utils/models.py` (+ `backend/layers/test_websocket_utils.py`), Zod schemas in `frontend/types/message-types.ts`, and the handler switch in `frontend/src/hooks/use-websocket-chat.ts` (+ `frontend/src/hooks/test/use-websocket-chat.test.tsx`). The frontend rejects any message not in the Zod union. |
-| Shared Pydantic models (`backend/layers/chat_contracts/`) | the `chat_contracts` tests in `backend/layers/`; check consumers: agentic_retrieval AND chat_api |
-| Chunking / extraction (`tools/ingestion/chunking/`, `extract.py`) | `tools/ingestion/tests/` (chunker, page-tracking, TOC, authority tests) |
-| Scraper / manifest (`scrape_documents.py`, `config/document_manifest.yaml`) | `tools/ingestion/tests/test_scrape_authority_levels.py`, `test_case_slug.py` |
-| CDK stacks | `infra/test/infra.test.ts`; run `cdk diff` before merging |
-| Frontend components/hooks/stores | Co-located `test/` dir next to the changed file — create one if it doesn't exist |
+1. Run with `--no-judge`.
+2. Export the rubric cases:
+   ```bash
+   uv run python tools/ingestion/dev/run_graph_regression.py --mode after \
+     --export-rubrics rubrics.json
+   ```
+   The file holds the grader's instructions, the expected output format and, per question,
+   the question, rubric, cited documents and the answer as the user sees it (clarification
+   included).
+3. Grade each case against its rubric and write the verdicts as
+   `{"<query-id>": {"judge_pass": true, "judge_reason": "..."}}`.
+4. Merge them back and print the summary:
+   ```bash
+   uv run python tools/ingestion/dev/run_graph_regression.py --mode after \
+     --regrade --no-judge --import-grades grades.json
+   ```
 
-## Conventions and pitfalls
+Imported grades take precedence. `--no-judge` keeps any question missing from the grades file
+ungraded; without it, `--regrade` sends those questions to the Bedrock grader.
+`tools/ingestion/tests/test_graph_regression_grade.py` tests the grading logic itself.
 
-- **Never mutate `sys.modules` entries shared with other test files** (e.g.
-  assigning fakes onto `chat_contracts.models`). That poisons every test
-  that runs later in the same process. Use the real layer models (they're on
-  `sys.path`), inject fakes into the *consuming module's* namespace via
-  `monkeypatch.setattr(module, "Name", Fake)`, or use the `fresh_modules`
-  fixture in `agentic_retrieval/tests/conftest.py`.
-- **No network in unit tests.** Module-level boto3 clients are mocked by
-  patching `boto3.client`/`boto3.resource` during import (`fresh_modules`
-  does this for the agentic retrieval package).
-- **Verify order-independence** if you touch import-time state: run the file
-  alone (`uv run pytest path/to/test_file.py`) and as part of the full suite.
-- Lambda bundles exclude `tests/`, `conftest.py`, and `test_*.py`
-  (see `tools/bundle.py` IGNORE_PATTERNS) — tests never ship to Lambda.
-- **Lint from `frontend/`** (`bun run lint`); there is no repo-root eslint config.
-- If you find a stale test after a behavior change, fix it in the same PR as the change,
-  not later. The unit suites are fully green; keep them that way.
+## Recall probe
+
+`tools/ingestion/dev/run_recall_probe.py` measures raw vector search alone: for each case in
+`tools/ingestion/tests/recall_eval_queries.yaml` it embeds the question with Titan Embed Text
+v2 and asks the graph for its nearest chunks, with no research loop, FAQ search or
+reranking. It reports, per case, the rank of the first expected document, chunk and
+subsection, and overall recall@10, recall@30, recall@k and mean reciprocal rank. Use it to
+judge a change to chunking or embeddings. It calls Titan (a small Bedrock charge) and queries
+the graph you name.
+
+```bash
+uv run python tools/ingestion/dev/run_recall_probe.py --mode baseline --graph-id <graph-id> --label "before"
+uv run python tools/ingestion/dev/run_recall_probe.py --mode after --graph-id <new-graph-id> --label "after"
+uv run python tools/ingestion/dev/run_recall_probe.py --compare-only
+```
+
+`--graph-id` defaults to `$NEPTUNE_GRAPH_ID`. Other options: `--only a,b` (case ids),
+`--top-k` (default 60), `--workers` (default 4), `--queries <yaml>`, `--include-unlabeled`
+(run cases with no expected documents; they are left out of the metrics) and `--worst N`
+(how many worst cases to list, default 10). Results go to `recall_probe_<mode>.json` in
+`tools/ingestion/dev/`, with the question embeddings cached so an `after` run against
+another graph does not embed again.
+
+The case file is built from rated chat history by `tools/ingestion/dev/build_recall_eval.py`.

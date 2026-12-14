@@ -19,8 +19,7 @@ gold_queries actually change. ``--reset`` clears existing gold_queries first
 (use when the YAML was edited).
 
 Usage:
-    AWS_PROFILE=<p> AWS_REGION=us-east-1 uv run python -m tools.ingestion.dev.attach_gold_queries \
-        --work-bucket wis-work-bucket-c8e69250 --cache-prefix staging/ \
+    uv run python -m tools.ingestion.dev.attach_gold_queries --cache-prefix staging/ \
         --eval-yaml tools/ingestion/tests/recall_eval_queries.yaml
 """
 

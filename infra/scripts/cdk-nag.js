@@ -33,7 +33,7 @@ const ACCEPTED = {
   'AwsSolutions-CFR1': 'No geo restriction wanted.',
   'AwsSolutions-CFR4': 'Default CloudFront certificate; its TLS policy is fixed without a custom domain.',
   'AwsSolutions-CFR7': 'cdk-nextjs-standalone S3 origin.',
-  // Open items tracked in docs/tasks.md (security follow-ups), not yet decided:
+  // Open items tracked in docs/internal/tasks.md (security follow-ups), not yet decided:
   'AwsSolutions-L1': 'TODO: Lambda runtime upgrade (tasks.md).',
   'AwsSolutions-APIG1': 'TODO: API access logging (tasks.md).',
   'AwsSolutions-S1': 'TODO: S3 server access logs (tasks.md).',
