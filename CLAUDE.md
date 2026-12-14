@@ -74,15 +74,15 @@ tools/ingestion/docker/build_and_push.sh   # REQUIRED after any tools/ingestion 
   Stored chunk text never changes, only the vector.
 - Staging / A-B: every phase takes `--cache-prefix staging/`; load takes `--graph-id` (the task
   role must be granted that graph first, see `infra/README.md`). Raw recall:
-  `tools/ingestion/ops/run_recall_probe.py --mode baseline|after --graph-id ...`.
+  `tools/ingestion/dev/run_recall_probe.py --mode baseline|after --graph-id ...`.
 - Side steps (not Fargate phases; all default to the stack's buckets):
-  FAQs `uv run python tools/ingestion/ops/extract_faq_qa_pairs.py`;
+  FAQs `uv run python tools/ingestion/update_faqs.py`;
   TID worksheets `uv run python -m tools.ingestion.worksheets.extract_worksheets`;
   flowcharts (hand-transcribed JSON, re-verify page anchors and branches each WPAM edition)
   `uv run python -m tools.ingestion.flowcharts.upload_flowcharts`;
   case law `uv run python tools/ingestion/ingest_case_law.py --from-s3 --resume` (needs
   `COURTLISTENER_TOKEN`), then `bun run refresh run`;
-  gold tester queries `uv run python -m tools.ingestion.ops.attach_gold_queries`.
+  gold tester queries `uv run python -m tools.ingestion.dev.attach_gold_queries`.
 - Local runs of a phase: `uv run python -m tools.ingestion.<extract|embed|load> --raw-bucket ...
   --work-bucket ...` (load also needs `NEPTUNE_GRAPH_ID` or `--graph-id`). On macOS set
   `AWS_CA_BUNDLE` to certifi's bundle for long runs.
@@ -130,7 +130,8 @@ EventBridge rule `wisconsin-dor.chat-api:ChatMessageReceived` → AgenticRetriev
   - `config/` — `ingest_config.yaml` (framework/doc-type/chunking params) + `document_manifest.yaml` (all corpus URLs)
   - `lib/` — shared helpers (`corpus.py` (deletion guard, dedup losers, source filter), `aliases.py` (the shared `EnrichPolicy`), `case_annotations.py`, `faq_url_map.py`, `wpam_year.py`)
   - `worksheets/` / `flowcharts/` — sidecar producers for the `get_worksheet` / `get_flowchart` tools (local steps, not Fargate phases)
-  - `ops/` — harnesses and one-shot maintenance scripts. The harnesses: `run_graph_regression.py` (65-case end-to-end accuracy harness; `--no-judge` / `--export-rubrics` / `--import-grades` for grading in Claude Code), `run_recall_probe.py` (raw vector recall@k / MRR against any graph id), `build_recall_eval.py` + `attach_gold_queries.py` (gold-query mining and attachment). One-shots: `purge_dedup_losers.py` (with its helpers `purge_corrupt_case_law.py` and `dedup_case_law_docket.py`), `extract_faq_qa_pairs.py`
+  - `update_faqs.py` — scrape DOR FAQ pages into the FAQ knowledge base
+  - `dev/` — engineering tools, not needed to operate the system: `run_graph_regression.py` (65-case end-to-end accuracy harness; `--no-judge` / `--export-rubrics` / `--import-grades` for grading in Claude Code), `run_recall_probe.py` (raw vector recall@k / MRR against any graph id), `build_recall_eval.py` + `attach_gold_queries.py` (gold-query mining and attachment), `diversity_probe.py`, `simulate_chunking.py`. Not in the Fargate image.
   - `docker/` — `Dockerfile`, `entrypoint.sh`, `build_and_push.sh`, `requirements.txt`
 - **config/** — Shared configuration (model configs, etc.)
 

@@ -22,14 +22,14 @@ Two-run workflow:
 
     # 1. BEFORE any graph mutation — capture the baseline against production:
     AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 \\
-      python tools/ingestion/ops/run_graph_regression.py --mode baseline
+      python tools/ingestion/dev/run_graph_regression.py --mode baseline
 
     # 2. AFTER deleting semantic edges + deploying:
     AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 \\
-      python tools/ingestion/ops/run_graph_regression.py --mode after
+      python tools/ingestion/dev/run_graph_regression.py --mode after
 
     # 3. Compare the two runs:
-    python tools/ingestion/ops/run_graph_regression.py --compare-only
+    python tools/ingestion/dev/run_graph_regression.py --compare-only
 
 Scope / adequacy cases
 ----------------------
@@ -45,7 +45,7 @@ gate on it:
 Run only the scope slice (cheap — ~16 cases):
 
     AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 \\
-      python tools/ingestion/ops/run_graph_regression.py --mode after --tags scope
+      python tools/ingestion/dev/run_graph_regression.py --mode after --tags scope
 
 If the judge call fails for a case, that case's verdict expectations are
 reported as UNCHECKED, never as silent passes.

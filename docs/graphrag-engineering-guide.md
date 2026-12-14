@@ -503,7 +503,7 @@ DynamoDB `get_item` against `FaqUrlTable`. The normalizer in the Lambda and
 
 ### Refreshing FAQs
 
-`ops/extract_faq_qa_pairs.py` scrapes the DOR FAQ pages, uploads new questions to the
+`update_faqs.py` scrapes the DOR FAQ pages, uploads new questions to the
 stack's FAQ bucket, writes their source URLs to `FaqUrlTable`, and re-indexes the KB.
 `bun run setup sync-faqs` re-indexes on its own.
 
@@ -603,12 +603,12 @@ already in context.
 
 ### Dedup and integrity
 
-Case law is discovered from statute-PDF hyperlinks and fetched from CourtListener (Google
-Scholar only via the opt-in `--scholar-fallback`, which historically produced
-parallel-citation duplicates and two citation→text mis-assignments).
+Case law is discovered from statute-PDF hyperlinks and fetched from CourtListener, and
+only an exact citation match is accepted (the old first-hit and Google Scholar fallbacks
+produced parallel-citation duplicates and citation→text mis-assignments).
 Load Phase 2 has a doubled-title guard, Phase 10 asserts integrity, and
-`ops/purge_dedup_losers.py` + `dedup/losers.json` keep a full load from resurrecting
-nodes a dedup pass deleted.
+`dedup/losers.json` (written once by a dedup pass, now frozen) keeps every phase from
+resurrecting the duplicates that pass deleted.
 
 ---
 
@@ -909,9 +909,9 @@ under `tools/ingestion/`** — the task runs the ECR image, never your filesyste
 detail: [fargate-ingestion](fargate-ingestion.md). Operator procedure:
 [update-knowledge-base](update-knowledge-base.md).
 
-### Ops scripts (`tools/ingestion/ops/`)
+### Engineering tools (`tools/ingestion/dev/`)
 
-Everything committed in the directory:
+Not needed to operate the system, and not shipped in the Fargate image.
 
 | Script | Purpose |
 | --- | --- |
@@ -919,13 +919,10 @@ Everything committed in the directory:
 | `run_recall_probe.py` | Raw vector-recall probe (recall@10/30, MRR) against any graph id, baseline vs after |
 | `build_recall_eval.py` | Mine rated chat-history rows into `tests/recall_eval_queries.yaml` |
 | `attach_gold_queries.py` | Attach up-rated tester queries to the chunk they cited, so those phrasings retrieve well |
-| `purge_dedup_losers.py` | Purge doc_ids recorded in `dedup/losers.json` from S3 and the graph |
-| `purge_corrupt_case_law.py` | One-time purge of citation→text mis-assigned case-law nodes; imported by `purge_dedup_losers.py` |
-| `dedup_case_law_docket.py` | One-time dedup keyed on docket number (catches the Google Scholar cohort); imported by `purge_dedup_losers.py` |
-| `extract_faq_qa_pairs.py` | Scrape FAQ pages into single Q&A files for the Bedrock FAQ KB, record their URLs in `FaqUrlTable`, re-index |
-| `test_diversity.py` | Live-AWS diversity probe; defines no `test_*` functions, so pytest collects nothing |
+| `diversity_probe.py` | Live-AWS probe of retrieval diversity |
+| `simulate_chunking.py` | Run the chunker on raw documents locally and report the chunks |
 
-The destructive ones are dry-run by default. Authority resolution is **not** an ops
+Authority resolution is not a separate
 script — it lives inline in `extract.py` / `load.py::resolve_authority_level`.
 
 ---

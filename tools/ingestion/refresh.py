@@ -38,6 +38,14 @@ BUSINESS_HOURS = range(7, 18)  # 7:00-17:59 Central, Monday to Friday
 TARGETED_MAX_DOCS = 50
 FULL_LOAD_MEMORY = 128
 
+# What the ingestion image is built from (see docker/Dockerfile.dockerignore).
+IMAGE_PATHS = (
+    "tools/ingestion",
+    ":!tools/ingestion/dev",
+    ":!tools/ingestion/tests",
+    ":!tools/ingestion/refresh.py",
+)
+
 CACHE_PREFIXES = ("classified", "extracted", "aliases", "embedded", "dedup")
 BACKUP_ROOT = "backups/"
 BACKUPS_KEPT = 3
@@ -123,7 +131,7 @@ def require_current_image(stack: Stack) -> None:
             f"does not have. Pull the latest code, then rebuild. {rebuild}"
         )
     diff = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "diff", "--quiet", commit, "--", "tools/ingestion"],
+        ["git", "-C", str(REPO_ROOT), "diff", "--quiet", commit, "--", *IMAGE_PATHS],
     )
     if diff.returncode != 0:
         fail(f"tools/ingestion has changed since the image was built ({commit[:12]}). {rebuild}")

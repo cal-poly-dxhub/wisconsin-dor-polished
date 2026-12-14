@@ -11,7 +11,7 @@ standards. This page covers keeping that knowledge base current.
 | --- | --- | --- |
 | Documents in the graph | `tools/ingestion/config/document_manifest.yaml` | `bun run refresh` |
 | Court decisions | discovered from statute hyperlinks | `ingest_case_law.py`, then `bun run refresh run` |
-| FAQ knowledge base | DOR FAQ pages listed in `extract_faq_qa_pairs.py` | `extract_faq_qa_pairs.py` |
+| FAQ knowledge base | DOR FAQ pages listed in `update_faqs.py` | `update_faqs.py` |
 | TID worksheets | DOR's `.xlsx` forms | `extract_worksheets` |
 | Decision flowcharts | `tools/ingestion/flowcharts/data/*.json` (hand-made) | `upload_flowcharts` |
 
@@ -155,8 +155,8 @@ The FAQ knowledge base holds one file per question and answer from DOR's FAQ pag
 separate from the graph. To add new questions:
 
 ```bash
-uv run python tools/ingestion/ops/extract_faq_qa_pairs.py --dry-run   # preview
-uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
+uv run python tools/ingestion/update_faqs.py --dry-run   # preview
+uv run python tools/ingestion/update_faqs.py
 ```
 
 The script reads the pages listed in `FAQ_URLS` at the top of the file, uploads only

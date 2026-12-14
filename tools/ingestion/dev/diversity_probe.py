@@ -10,13 +10,13 @@ Usage:
     export AWS_CA_BUNDLE=$(python3 -c "import certifi; print(certifi.where())")
 
     # Run from the repo root:
-    python tools/ingestion/ops/test_diversity.py
+    python tools/ingestion/dev/diversity_probe.py
 
     # Run a single query:
-    python tools/ingestion/ops/test_diversity.py --query "how is agricultural land assessed?"
+    python tools/ingestion/dev/diversity_probe.py --query "how is agricultural land assessed?"
 
     # Adjust caps:
-    python tools/ingestion/ops/test_diversity.py --max-per-doc 4 --top-k 12
+    python tools/ingestion/dev/diversity_probe.py --max-per-doc 4 --top-k 12
 """
 
 import argparse

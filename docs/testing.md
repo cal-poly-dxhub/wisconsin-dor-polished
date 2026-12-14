@@ -30,15 +30,15 @@ harness* is a different matter; see below.
 
 ## The graph-regression harness (not a unit test)
 
-`tools/ingestion/ops/run_graph_regression.py` runs the **65-case** golden set in
+`tools/ingestion/dev/run_graph_regression.py` runs the **65-case** golden set in
 `tools/ingestion/tests/graph_regression_queries.yaml` end to end against the live Neptune
 graph and Bedrock, grading each answer against its rubric. It costs real money and takes
 tens of minutes, so it is a gate you run deliberately, not part of `uv run pytest`.
 
 ```bash
-uv run python tools/ingestion/ops/run_graph_regression.py --mode baseline
-uv run python tools/ingestion/ops/run_graph_regression.py --mode after
-uv run python tools/ingestion/ops/run_graph_regression.py --compare-only
+uv run python tools/ingestion/dev/run_graph_regression.py --mode baseline
+uv run python tools/ingestion/dev/run_graph_regression.py --mode after
+uv run python tools/ingestion/dev/run_graph_regression.py --compare-only
 ```
 
 Useful flags: `--tags scope` (run one cheap slice), `--ids a,b`, `--only <queryId>`,
@@ -75,8 +75,8 @@ MRR against any graph id, baseline vs after).
 | WebSocket handlers | `backend/lambdas/websocket/test_websocket.py` | pytest | `$connect` (token verification, ownership bind) / `$disconnect` |
 | Shared layers | `backend/layers/test_*.py` | pytest | `chat_contracts` models, `websocket_utils` models + sender + `report_error` |
 | Ingestion pipeline | `tools/ingestion/tests/` | pytest | **About 28 test files**: chunkers, extractors, boilerplate/TOC (incl. `test_wpam_toc_heuristic.py`, the Task 72 guard), aliases + enrich policy, metadata integrity, `load.py` graph-id default, Textract staging bucket, scraper authority, case law, FAQ URL map, and `test_graph_regression_grade.py` (grades the harness grader itself). This dir **is** a package (`__init__.py`) — unlike the lambda test dirs. Also holds the harness YAMLs. |
-| Chunking fixtures | `tools/ingestion/chunking_test/samples/` | fixture data | Real case-law opinion `.txt` files used as chunker inputs. It is **not** a test directory — there are no `test_*.py` files in it and pytest collects nothing; it is the sample corpus the ingestion tests read from. |
-| Ingestion ops scripts | `tools/ingestion/ops/` (e.g. `test_diversity.py`) | manual | Live-AWS harnesses. `test_diversity.py` matches `test_*.py` and sits under `testpaths`, but defines **no `test_*` functions** (logic is under `if __name__ == "__main__"`), so pytest collects nothing from it. Not excluded by config — just not written as collected tests. |
+| Chunking fixtures | `tools/ingestion/tests/fixtures/case_law_opinions/` | fixture data | Real case-law opinion `.txt` files used as chunker inputs. It is **not** a test directory — there are no `test_*.py` files in it and pytest collects nothing; it is the sample corpus the ingestion tests read from. |
+| Engineering harnesses | `tools/ingestion/dev/` | manual | Live-AWS harnesses (`run_graph_regression.py`, `run_recall_probe.py`, `diversity_probe.py`); pytest collects nothing there. |
 | Frontend | `frontend/src/**/test/*.test.ts(x)` | `bun test src` (via `bun run test`) | About 28 test files, almost all in `test/` directories next to the code under test. All green as of 2026-10-10. |
 | Infra (CDK) | `infra/test/infra.test.ts` | Jest (via `bun run test`) | Synth-level assertions on stack resources |
 

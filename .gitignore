@@ -311,16 +311,16 @@ __marimo__/
 tools/ingestion/.ingest-case-law-progress.json
 
 # Graph-regression harness output (reproducible via run_graph_regression.py)
-tools/ingestion/ops/graph_regression_baseline.json
-tools/ingestion/ops/graph_regression_after.json
+tools/ingestion/dev/graph_regression_baseline.json
+tools/ingestion/dev/graph_regression_after.json
 
 # Tooling
 .cursor
 
 # regression harness run artifacts (generated)
-tools/ingestion/ops/graph_regression_*.json
+tools/ingestion/dev/graph_regression_*.json
 
 # regression harness local helpers (account-specific / throwaway)
-tools/ingestion/ops/.regression_env.sh
-tools/ingestion/ops/_probe_usage.py
-tools/ingestion/ops/recall_probe_*.json
+tools/ingestion/dev/.regression_env.sh
+tools/ingestion/dev/_probe_usage.py
+tools/ingestion/dev/recall_probe_*.json

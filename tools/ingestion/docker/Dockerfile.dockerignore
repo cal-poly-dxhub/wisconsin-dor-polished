@@ -6,9 +6,7 @@
 !tools/__init__.py
 !tools/ingestion/
 tools/ingestion/tests/
-tools/ingestion/chunking_test/
-tools/ingestion/ops/*.json
-tools/ingestion/ops/.regression_env.sh
+tools/ingestion/dev/
 tools/ingestion/.ingest-case-law-progress.json
 **/__pycache__
 **/*.pyc

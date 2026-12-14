@@ -9,7 +9,6 @@ lost and stop deleted dedup losers from being resurrected:
     calls, fresh metadata + existing vectors; any chunk delta → full re-embed
   - load Phase 2 case-law title sink guard (three bad shapes)
   - load Phase 10 integrity assertion (doubled titles → non-zero exit)
-  - ops/purge_dedup_losers.classify_groups (docket ∪ name, Jaccard-gated)
 """
 
 from __future__ import annotations
@@ -406,75 +405,3 @@ def test_phase_10_fails_on_doubled_titles_only():
     # orphans are logged, not fatal
     with patch.object(load, "execute_query", side_effect=_exec_with(0, 0, 7)):
         assert load.phase_10_integrity_checks(None, "g")["orphan_chunks"] == 7
-
-
-# --------------------------------------------------------------------------- #
-# 6. ops/purge_dedup_losers grouping (pure, no AWS)
-# --------------------------------------------------------------------------- #
-def test_classify_groups_confident_review_and_corruption():
-    import importlib.util
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parents[1] / "ops" / "purge_dedup_losers.py"
-    spec = importlib.util.spec_from_file_location("purge_dedup_losers", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    body = " ".join(f"word{i}" for i in range(200))
-    other = " ".join(f"other{i}" for i in range(200))
-    legis = "https://docs.legis.wisconsin.gov/document/courts/"
-    nodes = [
-        # same docket + same text under two reporters: CL winner, legis loser
-        {
-            "id": "case-law-2023-wi-8",
-            "title": "Lowe's v. Delavan, 2023 WI 8",
-            "url": "https://www.courtlistener.com/opinion/1/lowes-v-delavan/",
-        },
-        {"id": "case-law-379-wis-2d-141", "title": "379 Wis. 2d 141", "url": legis + "379"},
-        # same docket, divergent text (appeals vs supreme) → review
-        {"id": "case-law-400-wis-2d-1", "title": "Tetra Tech v. DOR, 400 Wis. 2d 1", "url": legis},
-        {"id": "case-law-401-wis-2d-1", "title": "Tetra Tech v. DOR, 401 Wis. 2d 1", "url": legis},
-        # identical text, two distinct names → corruption suspect
-        {"id": "case-law-1-wis-2d-1", "title": "Birge v. Simplicity, 1 Wis. 2d 1", "url": legis},
-        {"id": "case-law-2-wis-2d-2", "title": "Kaul v. Legislature, 2 Wis. 2d 2", "url": legis},
-    ]
-    texts = {
-        "case-law-2023-wi-8": "Appeal No. 2019AP1987 " + body,
-        "case-law-379-wis-2d-141": "No. 2019AP1987 " + body,
-        "case-law-400-wis-2d-1": "No. 2020AP100 " + body,
-        "case-law-401-wis-2d-1": "No. 2020AP100 " + other,
-        "case-law-1-wis-2d-1": "No. 2024AP567 " + other,
-        "case-law-2-wis-2d-2": "No. 2024AP567 " + other,
-    }
-    confident, corruption, review = mod.classify_groups(nodes, texts, 0.6, frozenset())
-    assert [(r["winner"], r["losers"]) for r in confident] == [
-        ("case-law-2023-wi-8", ["case-law-379-wis-2d-141"])
-    ]
-    assert confident[0]["cross_host"] is True and confident[0]["docket"] == "2019AP1987"
-    assert len(review) == 1 and review[0]["docket"] == "2020AP100"
-    assert len(corruption) == 1 and corruption[0]["docket"] == "2024AP567"
-
-    # Task 49 hazard: once the corrupt node's title goes bare, the name gate no
-    # longer fires and reporter priority would crown it. Forced losers can
-    # never win.
-    bare = [dict(n) for n in nodes]
-    bare[5]["title"] = "2 Wis. 2d 2"  # the corrupt node, bare-titled
-    bare[4]["title"] = "1 Wis. 2d 1"
-    conf2, corr2, _ = mod.classify_groups(bare, texts, 0.6, frozenset())
-    naive = next(r for r in conf2 if r["docket"] == "2024AP567")
-    # Same reporter tier on both → stable sort keeps list order → node 4 wins naively.
-    assert naive["winner"] == "case-law-1-wis-2d-1"
-    conf3, _, _ = mod.classify_groups(bare, texts, 0.6, frozenset({"case-law-1-wis-2d-1"}))
-    forced = next(r for r in conf3 if r["docket"] == "2024AP567")
-    assert forced["winner"] == "case-law-2-wis-2d-2"
-    assert forced["losers"] == ["case-law-1-wis-2d-1"]
-    assert corr2 == []
-    assert mod.FORCED_LOSERS >= {"case-law-414-wis-2d-633", "case-law-395-wis-2d-351"}
-
-    merged = mod.merge_losers({"losers": {"old": {"reason": "manual"}}}, {"new": {"reason": "x"}})
-    assert set(merged["losers"]) == {"old", "new"}
-    assert mod.cache_keys_for("d", "staging/") == [
-        "staging/extracted/d.json",
-        "staging/embedded/d.json",
-        "staging/aliases/d.json",
-    ]

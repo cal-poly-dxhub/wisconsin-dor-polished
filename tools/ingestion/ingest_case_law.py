@@ -8,40 +8,35 @@ This script does everything in one shot, producing correct metadata from the sta
   1. Extract citations from statute PDF hyperlinks (local or S3)
   2. Search CourtListener for each citation (case_name, opinion URL, cluster_id)
   3. Deduplicate parallel reporters (same case cited as wis-2d AND n-w-2d)
-  4. Download full opinion text from CourtListener (a Google Scholar scrape is
-     opt-in via --scholar-fallback and discouraged: it is where the mis-assigned
-     opinions that purge_corrupt_case_law.py cleaned up came from)
+  4. Download full opinion text from CourtListener
   5. Upload to S3: raw/case-law/{reporter}/{slug}.txt + .metadata.json
 
 Prerequisites:
     export COURTLISTENER_TOKEN="your_token_here"
 
-Usage:
-    # Full pipeline from local statute PDFs:
-    python tools/ingestion/ingest_case_law.py --bucket wis-raw-bucket-c8e69250
+Bucket names come from the stack outputs (STACK_NAME, AWS_REGION) unless
+--bucket / --work-bucket are given.
 
-    # From S3 statute PDFs:
-    python tools/ingestion/ingest_case_law.py --bucket wis-raw-bucket-c8e69250 --from-s3
+Usage:
+    # From the statute PDFs in the raw bucket, skipping cases already done:
+    python tools/ingestion/ingest_case_law.py --from-s3 --resume
 
     # Metadata only (no opinion text download; a case that already has its
     # opinion .txt keeps it, only its .metadata.json is refreshed):
-    python tools/ingestion/ingest_case_law.py --bucket wis-raw-bucket-c8e69250 --stubs-only
-
-    # With the (discouraged) Google Scholar fallback for CourtListener misses:
-    python tools/ingestion/ingest_case_law.py --bucket wis-raw-bucket-c8e69250 --scholar-fallback
+    python tools/ingestion/ingest_case_law.py --from-s3 --stubs-only
 
     # Dry run (extract + enrich, no S3 writes):
-    python tools/ingestion/ingest_case_law.py --bucket wis-raw-bucket-c8e69250 --dry-run
+    python tools/ingestion/ingest_case_law.py --from-s3 --dry-run
 
-    # Resume after interruption:
-    python tools/ingestion/ingest_case_law.py --bucket wis-raw-bucket-c8e69250 --resume
+A citation CourtListener cannot match exactly gets a metadata-only node rather
+than a guess: the first search hit and a Google Scholar scrape both attached
+the wrong opinion to citations in the past.
 """
 
 import argparse
 import json
 import logging
 import os
-import random
 import re
 import sys
 import tempfile
@@ -54,7 +49,6 @@ from urllib.parse import quote, unquote
 import boto3
 import fitz  # PyMuPDF
 import requests
-from bs4 import BeautifulSoup
 
 # Force unbuffered output so progress shows in real time
 logging.basicConfig(
@@ -70,15 +64,6 @@ PROGRESS_FILE = Path(__file__).resolve().parent / ".ingest-case-law-progress.jso
 
 CL_SEARCH_URL = "https://www.courtlistener.com/api/rest/v4/search/"
 CL_OPINION_URL = "https://www.courtlistener.com/api/rest/v4/opinions/{}/"
-
-SCHOLAR_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-}
 
 _REPORTER_PATTERNS = [
     ("f-supp-3d", re.compile(r"\d+-f-supp-3d-\d+")),
@@ -395,14 +380,12 @@ def search_courtlistener(citation: str, session: requests.Session) -> dict | Non
     if not data.get("results"):
         return None
 
-    # Prefer exact citation match
-    result = None
-    for r in data["results"]:
-        if citation in r.get("citation", []):
-            result = r
-            break
-    if not result:
-        result = data["results"][0]
+    # Only an exact citation match is trusted; the top search hit is often a
+    # different case that merely cites this one.
+    result = next((r for r in data["results"] if citation in r.get("citation", [])), None)
+    if result is None:
+        logger.info(f"CL has no exact match for '{citation}'; keeping metadata only")
+        return None
 
     opinions = result.get("opinions", [])
     opinion_id = None
@@ -464,51 +447,6 @@ def fetch_opinion_text(opinion_id: int, session: requests.Session) -> str | None
                 text = re.sub(r"\s+", " ", text).strip()
             return text
     return None
-
-
-def fetch_scholar_opinion(scholar_url: str, delay: float) -> tuple[str, str] | None:
-    """Fallback: scrape opinion text from Google Scholar."""
-    time.sleep(delay + random.uniform(0, delay * 0.5))
-    try:
-        resp = requests.get(scholar_url, headers=SCHOLAR_HEADERS, timeout=30)
-        if resp.status_code == 429 or "captcha" in resp.text.lower():
-            return None
-
-        soup = BeautifulSoup(resp.text, "html.parser")
-        case_link = None
-        for a in soup.find_all("a", href=True):
-            href = a["href"]
-            if "/scholar_case?" in href and "about=" not in href:
-                case_link = href
-                break
-        if not case_link:
-            return None
-
-        time.sleep(delay * 0.5 + random.uniform(0, 3))
-        case_url = (
-            f"https://scholar.google.com{case_link}" if case_link.startswith("/") else case_link
-        )
-        resp2 = requests.get(case_url, headers=SCHOLAR_HEADERS, timeout=30)
-        if resp2.status_code == 429 or "captcha" in resp2.text.lower():
-            return None
-
-        soup2 = BeautifulSoup(resp2.text, "html.parser")
-        opinion = soup2.find("div", id="gs_opinion")
-        if not opinion:
-            return None
-
-        case_name = ""
-        h1 = soup2.find("h1")
-        if h1:
-            case_name = h1.get_text(strip=True)
-        return case_name, opinion.get_text("\n", strip=True)
-    except requests.RequestException:
-        return None
-
-
-# ---------------------------------------------------------------------------
-# S3 cache: reuse enrichment from existing extracted/ records
-# ---------------------------------------------------------------------------
 
 
 def load_extracted_cache(work_bucket: str, s3_client) -> dict:
@@ -755,7 +693,6 @@ def upload_case(
     s3_client,
     stubs_only: bool,
     cl_session: requests.Session | None,
-    scholar_delay: float,
 ) -> dict:
     """Upload a single case to S3 with complete metadata.
 
@@ -776,14 +713,6 @@ def upload_case(
             text = fetch_opinion_text(opinion_id, cl_session)
             if text:
                 source = "courtlistener"
-
-        # Scholar fallback
-        if not text and scholar_delay > 0:
-            result = fetch_scholar_opinion(entry["scholar_url"], scholar_delay)
-            if result:
-                entry.setdefault("case_name", result[0])
-                text = result[1]
-                source = "scholar"
 
     text_key = f"raw/case-law/{reporter}/{slug}.txt"
     keep_existing_text = False
@@ -879,7 +808,7 @@ def load_progress(path: Path) -> dict:
     if path.exists():
         with open(path) as f:
             return json.load(f)
-    return {"completed": {}, "stats": {"courtlistener": 0, "scholar": 0, "stub": 0}}
+    return {"completed": {}, "stats": {"courtlistener": 0, "stub": 0}}
 
 
 def save_progress(progress: dict, path: Path):
@@ -906,15 +835,6 @@ def main():
         "for cases with no opinion .txt already in S3",
     )
     parser.add_argument(
-        "--scholar-fallback",
-        action="store_true",
-        help="Enable Google Scholar as a fallback for CourtListener misses "
-        "(discouraged: it can attach the wrong opinion to a citation)",
-    )
-    parser.add_argument(
-        "--scholar-delay", type=float, default=30, help="Delay between Scholar requests"
-    )
-    parser.add_argument(
         "--dry-run", action="store_true", help="Extract + enrich only, no S3 writes"
     )
     parser.add_argument("--resume", action="store_true", help="Skip already-completed cases")
@@ -939,11 +859,6 @@ def main():
         type=Path,
         help="Skip phase 1; read case IDs (one per line) from file and scrape those directly",
     )
-    parser.add_argument(
-        "--profile",
-        default=os.environ.get("AWS_PROFILE", "default"),
-        help="AWS profile (defaults to $AWS_PROFILE, else the CLI 'default' profile)",
-    )
     parser.add_argument("--region", default=os.environ.get("AWS_REGION", "us-east-1"))
     args = parser.parse_args()
     # Imported here: extract.py imports this module inside the Fargate image,
@@ -961,7 +876,7 @@ def main():
         )
         return
 
-    session = boto3.Session(profile_name=args.profile, region_name=args.region)
+    session = boto3.Session(region_name=args.region)
     s3 = session.client("s3")
 
     cl_session = requests.Session()
@@ -972,7 +887,7 @@ def main():
     progress = (
         load_progress(PROGRESS_FILE)
         if args.resume
-        else {"completed": {}, "stats": {"courtlistener": 0, "scholar": 0, "stub": 0}}
+        else {"completed": {}, "stats": {"courtlistener": 0, "stub": 0}}
     )
 
     # --- Phase 1: Extract citations from statute PDFs (or read from ID file) ---
@@ -1135,7 +1050,6 @@ def main():
     logger.info("PHASE 4: Uploading to S3")
     logger.info("=" * 60)
 
-    scholar_delay = args.scholar_delay if args.scholar_fallback else 0
     uploaded = 0
     skipped = 0
 
@@ -1150,9 +1064,9 @@ def main():
             logger.info(f"Reached --limit={args.limit}, stopping.")
             break
 
-        result = upload_case(entry, args.bucket, s3, args.stubs_only, cl_session, scholar_delay)
+        result = upload_case(entry, args.bucket, s3, args.stubs_only, cl_session)
         progress["completed"][doc_id] = result
-        progress["stats"][result["source"]] += 1
+        progress["stats"][result["source"]] = progress["stats"].get(result["source"], 0) + 1
         uploaded += 1
 
         if uploaded % 50 == 0:
@@ -1160,7 +1074,7 @@ def main():
             s = progress["stats"]
             logger.info(
                 f"  Uploaded {uploaded}/{len(deduped) - skipped} "
-                f"(CL: {s['courtlistener']}, Scholar: {s['scholar']}, Stubs: {s['stub']})"
+                f"(CL: {s['courtlistener']}, Stubs: {s['stub']})"
             )
 
         time.sleep(0.3)
@@ -1175,7 +1089,6 @@ def main():
     s = progress["stats"]
     logger.info(f"Uploaded: {uploaded} cases ({skipped} skipped as already done)")
     logger.info(f"  With full text (CourtListener): {s['courtlistener']}")
-    logger.info(f"  With full text (Scholar):       {s['scholar']}")
     logger.info(f"  Metadata stubs only:            {s['stub']}")
     logger.info(f"Progress saved to {PROGRESS_FILE}")
     logger.info("")

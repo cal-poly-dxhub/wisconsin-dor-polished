@@ -14,10 +14,10 @@ question's source page in the FAQ URL table, then re-indexes the knowledge base.
 
 Usage:
     # Preview what would be added
-    uv run python tools/ingestion/ops/extract_faq_qa_pairs.py --dry-run
+    uv run python tools/ingestion/update_faqs.py --dry-run
 
     # Add new FAQs and re-index
-    uv run python tools/ingestion/ops/extract_faq_qa_pairs.py
+    uv run python tools/ingestion/update_faqs.py
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 # Ensure the repo root is importable when run directly, regardless of CWD.
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.ingestion.lib.faq_url_map import normalize_question  # noqa: E402
 from tools.stack_setup import (  # noqa: E402
     open_faq_url_table,

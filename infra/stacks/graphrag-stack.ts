@@ -52,7 +52,7 @@ export class GraphRAGStack extends cdk.NestedStack {
     });
 
     // Maps a normalized FAQ question to its public revenue.wi.gov URL.
-    // Written by tools/ingestion/ops/extract_faq_qa_pairs.py (and copied
+    // Written by tools/ingestion/update_faqs.py (and copied
     // between accounts by tools/stack_setup.py); read by the retrieval Lambda
     // to link each FAQ to its page.
     const faqUrlTable = new dynamodb.Table(this, 'FaqUrlTable', {

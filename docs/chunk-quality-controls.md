@@ -308,7 +308,7 @@ a fixed sliding window: `chunk_size = 2000`, `chunk_overlap = 200`, dropping any
 window whose stripped text is under 50 chars. No heading detection, no quality
 filters — the assumption is that this content is short and clean. (FAQ Q&A pairs
 destined for the Bedrock FAQ Knowledge Base are handled separately by
-`ops/extract_faq_qa_pairs.py`, not this path.)
+`update_faqs.py`, not this path.)
 
 ## Observability
 

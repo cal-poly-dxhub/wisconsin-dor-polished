@@ -933,7 +933,7 @@ queries:
 #
 #  Run just this slice:
 #    AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 \
-#      python tools/ingestion/ops/run_graph_regression.py --mode after --tags scope
+#      python tools/ingestion/dev/run_graph_regression.py --mode after --tags scope
 #
 #  Each row carries expected_verdict (ANSWER | CLARIFY | DECLINE). The rubric
 #  grades the ANSWER TEXT; expected_verdict grades the JUDGE'S DECISION. Both
