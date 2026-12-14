@@ -133,11 +133,19 @@ new documents.
 ## Refresh specific documents
 
 ```bash
-bun run refresh run --doc <doc-id> [--doc <doc-id> ...]
+bun run refresh run --doc <doc-id-or-url> [--doc ...]
 ```
 
-Downloads and reprocesses just those documents, even if they did not change. Use it after
-fixing a manifest entry's title, or when one document looks wrong in answers.
+Downloads and reprocesses just those documents, even if they did not change, as a
+targeted load that is safe at any time of day. A value can be the document's id or the
+URL exactly as it appears in the manifest, so adding one document mid-year is:
+
+1. Add its URL to the manifest.
+2. `bun run refresh run --doc <that URL>`
+
+Use it also after fixing a manifest entry's title, or when one document looks wrong in
+answers. A plain `bun run refresh run` would instead process every source that changed,
+which can turn into a full load.
 
 ## Undo a refresh
 

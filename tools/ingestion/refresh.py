@@ -7,7 +7,7 @@ Credentials come from AWS_PROFILE / the default chain, the region from AWS_REGIO
 Commands:
     check                 Show what changed at the sources. Changes nothing.
     run                   Scrape, then extract, embed and load whatever changed.
-    run --doc <doc-id>    Refresh only these documents (repeatable), even if unchanged.
+    run --doc <id|url>    Refresh only these documents (repeatable), even if unchanged.
     verify                Check that the graph matches the manifest.
     rollback [<backup>]   List backups, or restore one and reload the graph.
     phase <name>          Run one pipeline phase on Fargate with advanced options.
@@ -415,6 +415,22 @@ def load_env(ids: list[str] | None) -> dict[str, str]:
     return {"DOC_IDS": ",".join(ids) if ids else ""}
 
 
+def resolve_docs(docs: list[str], entries: list[dict]) -> list[str]:
+    """Turn --doc values into doc ids. A value may be a doc id or a manifest URL."""
+    by_url = {e["url"].strip(): e["doc_id"] for e in entries}
+    resolved = []
+    for doc in docs:
+        if doc.startswith(("http://", "https://")):
+            if doc.strip() not in by_url:
+                fail(f"{doc} is not in the manifest. Add it to document_manifest.yaml first.")
+            doc_id = by_url[doc.strip()]
+            say(f"{doc} -> {doc_id}")
+            resolved.append(doc_id)
+        else:
+            resolved.append(doc)
+    return resolved
+
+
 def cmd_run(args) -> int:
     stack = Stack()
     require_current_image(stack)
@@ -422,9 +438,9 @@ def cmd_run(args) -> int:
     mass = "true" if args.allow_mass_delete else ""
 
     if args.doc:
-        manifest_ids = {
-            e["doc_id"] for e in scrape_documents.manifest_entries(scrape_documents.load_manifest())
-        }
+        entries = scrape_documents.manifest_entries(scrape_documents.load_manifest())
+        args.doc = resolve_docs(args.doc, entries)
+        manifest_ids = {e["doc_id"] for e in entries}
         unknown = [d for d in args.doc if d not in manifest_ids and not d.startswith("case-law-")]
         if unknown:
             fail(f"Not in the manifest: {', '.join(unknown)}")
@@ -639,7 +655,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("run", help="scrape and process whatever changed")
-    p.add_argument("--doc", action="append", help="refresh only this doc id (repeatable)")
+    p.add_argument(
+        "--doc", action="append", help="refresh only this doc id or manifest URL (repeatable)"
+    )
     p.add_argument("--now", action="store_true", help="allow a full load during business hours")
     p.add_argument(
         "--allow-mass-delete",
