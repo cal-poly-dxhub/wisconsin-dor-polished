@@ -43,8 +43,6 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 
 import boto3
 
-RAW_BUCKET = "wis-raw-bucket-c8e69250"
-
 
 def list_documents(s3, bucket: str, prefix_filter: str = "") -> list[dict]:
     """List PDF documents in the raw bucket, optionally filtered by prefix."""
@@ -150,10 +148,14 @@ def main():
     )
     parser.add_argument(
         "--bucket",
-        default=RAW_BUCKET,
-        help=f"S3 bucket (default: {RAW_BUCKET})",
+        default=None,
+        help="raw bucket (default: the stack's)",
     )
     args = parser.parse_args()
+    if not args.bucket:
+        from tools.stack_setup import stack_bucket
+
+        args.bucket = stack_bucket("GraphRAGRawBucketName")
 
     if not args.doc_ids and not args.prefix_filter and not args.all:
         parser.error("Provide doc_ids, --filter, or --all")

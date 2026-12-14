@@ -8,11 +8,9 @@ like the worksheets openpyxl step). This script uploads them to
 ``get_flowchart`` tool reads them. It reuses the existing raw-bucket grant — no
 IAM/CDK change.
 
-Run at the annual WPAM refresh (or whenever a sidecar changes):
+Run after editing a sidecar or verifying the charts against a new WPAM edition:
 
-    AWS_PROFILE=<your-profile> AWS_REGION=us-east-1 \\
-      uv run python -m tools.ingestion.flowcharts.upload_flowcharts \\
-      --raw-bucket wis-raw-bucket-c8e69250
+    uv run python -m tools.ingestion.flowcharts.upload_flowcharts   # the stack's raw bucket
 
 Add --dry-run to see what would upload without writing.
 """

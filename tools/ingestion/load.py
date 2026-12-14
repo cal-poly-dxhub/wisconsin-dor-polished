@@ -348,7 +348,7 @@ def repair_case_law_title(doc: dict) -> tuple[str, str | None]:
     collapsed to the bare citation (strictly better, and it keeps the Phase 10
     doubled-title assertion honest).
 
-    Bad shapes (all seen in production, see docs/tasks.md Task 46/64):
+    Bad shapes (all seen in production, see docs/internal/tasks.md Task 46/64):
       - ``title == citation``            (bare reporter cite, no name)
       - ``title == "{cit}, {cit}"``      (legacy doubled cite)
       - empty title / title starts with a digit (a cite, or a cite with junk)
