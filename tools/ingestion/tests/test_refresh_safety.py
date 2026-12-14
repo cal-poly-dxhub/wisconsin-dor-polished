@@ -329,3 +329,17 @@ def test_extract_sees_case_law_sidecar_changes():
     with patch.object(extract, "s3", fake):
         docs = extract.list_documents(RAW, "raw/")
         assert extract.select_changed(docs, extract.list_extracted_times(WORK)) == docs
+
+
+def test_doc_accepts_a_manifest_url():
+    entries = [
+        {
+            "url": "https://www.revenue.wi.gov/documents/pb065.pdf",
+            "doc_id": "gov_publications-pb065",
+        }
+    ]
+    assert refresh.resolve_docs(
+        ["https://www.revenue.wi.gov/documents/pb065.pdf", "statutes-70"], entries
+    ) == ["gov_publications-pb065", "statutes-70"]
+    with pytest.raises(SystemExit):
+        refresh.resolve_docs(["https://example.gov/not-listed.pdf"], entries)

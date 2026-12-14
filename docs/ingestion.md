@@ -352,7 +352,7 @@ backoff, only on `ThrottlingException` or a message containing "resubmit the que
 | Change | Run |
 | --- | --- |
 | Source document changed | `bun run refresh run` (targeted extract, embed, load) |
-| Chunking code | `refresh phase extract --force`, `refresh phase embed`, then `refresh phase load` with the graph scaled to 128 m-NCU |
+| Chunking code | `refresh phase extract --force`, `refresh phase embed`, then `refresh phase load` with the graph scaled to 128 m-NCU first (`refresh phase` does not resize the graph; see [Graph sizing](#graph-sizing)) |
 | Classification prompt or model | `refresh phase extract --force --reclassify` |
 | Alias prompt or policy | extract (or `--aliases-only`), embed, load |
 | Document metadata only | extract and embed (vectors are reused), then load |

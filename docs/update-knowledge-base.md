@@ -33,10 +33,13 @@ changed:
 6. **Verify.** Every manifest document is checked to be in the graph with chunks, and no
    removed document is left behind.
 
-Steps 3 to 5 run as tasks on AWS Fargate; the command waits for each and prints its log.
+Steps 3 to 5 run as tasks on AWS Fargate. The command itself runs on your machine: it
+scrapes, starts each task, waits for it and prints its log, so keep the machine awake and
+online until it finishes. If it is interrupted during a full load, the task keeps running
+and the command prints how to scale the graph back down once the task has stopped.
 
-Up to 50 changed documents are loaded one by one, at any time of day. More than that is
-a full load: the graph is scaled up to 128 m-NCU for it and back down afterwards, and it
+Up to 50 changed documents are processed in a single targeted pass that touches only
+those documents, at any time of day. More than that is a full load: the graph is scaled up to 128 m-NCU for it and back down afterwards, and it
 must run outside business hours (before 7 AM or after 6 PM Central, or on a weekend)
 because answers can be incomplete while it runs.
 
@@ -130,11 +133,19 @@ new documents.
 ## Refresh specific documents
 
 ```bash
-bun run refresh run --doc <doc-id> [--doc <doc-id> ...]
+bun run refresh run --doc <doc-id-or-url> [--doc ...]
 ```
 
-Downloads and reprocesses just those documents, even if they did not change. Use it after
-fixing a manifest entry's title, or when one document looks wrong in answers.
+Downloads and reprocesses just those documents, even if they did not change, as a
+targeted load that is safe at any time of day. A value can be the document's id or the
+URL exactly as it appears in the manifest, so adding one document mid-year is:
+
+1. Add its URL to the manifest.
+2. `bun run refresh run --doc <that URL>`
+
+Use it also after fixing a manifest entry's title, or when one document looks wrong in
+answers. A plain `bun run refresh run` would instead process every source that changed,
+which can turn into a full load.
 
 ## Undo a refresh
 
