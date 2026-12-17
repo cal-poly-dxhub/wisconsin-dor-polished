@@ -126,23 +126,37 @@ export const signIn = (params: SignInParams): Promise<CognitoUserSession> => {
   });
 };
 
-export const signOut = (): Promise<void> => {
+// How long sign-out waits for the server-side revoke before giving up on it.
+const REVOKE_TIMEOUT_MS = 5000;
+
+export const signOut = (revokeTimeoutMs = REVOKE_TIMEOUT_MS): Promise<void> => {
   return new Promise(resolve => {
     const cognitoUser = userPool.current.getCurrentUser();
     if (!cognitoUser) {
       resolve();
       return;
     }
-    // Pass a callback so amazon-cognito-identity-js calls RevokeToken on the
-    // Cognito server (token revocation is on by default for the UserPoolClient),
-    // ending the refresh token's lifetime instead of only clearing localStorage.
-    // The promise resolves after the revoke call completes (or fails) so the
-    // caller clears local data and redirects only after the server call has
-    // been attempted. A transient revoke error must not keep the user signed in
-    // locally, so we always resolve.
-    cognitoUser.signOut(() => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // The no-argument form only clears the tokens in localStorage. Run it on
+      // every path: when getSession() fails before the revoke (for example a
+      // network error while refreshing an expired access token), the library
+      // calls our callback without clearing local data, and the refresh token
+      // would survive sign-out.
+      cognitoUser.signOut();
       resolve();
-    });
+    };
+    // A hung revoke call must not leave the user stuck on the sign-out button.
+    const timer = setTimeout(finish, revokeTimeoutMs);
+    // Passing a callback makes amazon-cognito-identity-js call RevokeToken on
+    // the Cognito server (token revocation is on by default for the
+    // UserPoolClient), ending the refresh token's lifetime instead of only
+    // clearing localStorage. Revoke errors are ignored: local sign-out always
+    // happens.
+    cognitoUser.signOut(() => finish());
   });
 };
 

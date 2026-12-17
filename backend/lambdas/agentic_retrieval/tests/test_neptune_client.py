@@ -119,10 +119,7 @@ def test_get_neighbors_rejects_cypher_injection_in_edge_types():
         from graph.neptune_client import NeptuneClient
 
         client = NeptuneClient(graph_id="test-graph")
-        malicious = (
-            "CITES]-(n) MATCH (a),(b),(x) "
-            "WITH DISTINCT d, r, n MATCH (d)-[r:CITES"
-        )
+        malicious = "CITES]-(n) MATCH (a),(b),(x) WITH DISTINCT d, r, n MATCH (d)-[r:CITES"
         client.get_neighbors("doc-1", edge_types=[malicious])
 
         query_arg = mock_neptune.execute_query.call_args.kwargs.get("queryString", "")

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 type SignOutCall = { args: unknown[]; callbackType: string };
 const signOutCalls: SignOutCall[] = [];
 let currentUser: {
-  signOut: (cb?: () => void) => void;
+  signOut: (cb?: (err?: Error) => void) => void;
 } | null = null;
 
 // Mock amazon-cognito-identity-js before importing ../auth so the SUT picks
@@ -80,6 +80,44 @@ describe('signOut (lib/auth)', () => {
     resolveRevoke!();
     await done;
     expect(resolved).toBe(true);
+  });
+
+  test('clears local tokens when the library reports an error before revoking', async () => {
+    // amazon-cognito-identity-js calls the callback without clearing local
+    // data when getSession() fails (e.g. a network error while refreshing an
+    // expired access token). signOut must still clear them itself.
+    signOutCalls.length = 0;
+    currentUser = {
+      signOut: (cb?: (err?: Error) => void) => {
+        signOutCalls.push({ args: [cb], callbackType: typeof cb });
+        cb?.(new Error('Network error'));
+      },
+    };
+
+    await expect(signOut()).resolves.toBeUndefined();
+
+    // The second call has no callback: the library's local-only clear.
+    expect(signOutCalls.map(c => c.callbackType)).toEqual([
+      'function',
+      'undefined',
+    ]);
+  });
+
+  test('gives up on a hung revoke call and still clears local tokens', async () => {
+    signOutCalls.length = 0;
+    currentUser = {
+      signOut: (cb?: () => void) => {
+        signOutCalls.push({ args: [cb], callbackType: typeof cb });
+        // Never call back: the RevokeToken request hangs.
+      },
+    };
+
+    await expect(signOut(10)).resolves.toBeUndefined();
+
+    expect(signOutCalls.map(c => c.callbackType)).toEqual([
+      'function',
+      'undefined',
+    ]);
   });
 
   test('resolves without error when there is no current user (valid no-op case)', async () => {
