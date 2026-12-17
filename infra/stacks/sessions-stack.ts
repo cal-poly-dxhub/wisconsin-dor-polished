@@ -456,12 +456,16 @@ export class SessionsStack extends cdk.NestedStack {
       authorizer: authorizer,
     });
 
-    httpApi.addRoutes({
+    const messageRoutes = httpApi.addRoutes({
       path: '/session/{sessionId}/message',
       methods: [apigatewayv2.HttpMethod.POST],
       integration: lambdaIntegration,
       authorizer: authorizer,
     });
+    // The stage's routeSettings name this route, and API Gateway rejects a
+    // setting for a route that does not exist yet. Without this, a first
+    // deploy into an empty account can create the stage before the route.
+    devStage.node.addDependency(...messageRoutes);
 
     httpApi.addRoutes({
       path: '/session/{sessionId}/history',
