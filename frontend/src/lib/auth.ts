@@ -129,10 +129,20 @@ export const signIn = (params: SignInParams): Promise<CognitoUserSession> => {
 export const signOut = (): Promise<void> => {
   return new Promise(resolve => {
     const cognitoUser = userPool.current.getCurrentUser();
-    if (cognitoUser) {
-      cognitoUser.signOut();
+    if (!cognitoUser) {
+      resolve();
+      return;
     }
-    resolve();
+    // Pass a callback so amazon-cognito-identity-js calls RevokeToken on the
+    // Cognito server (token revocation is on by default for the UserPoolClient),
+    // ending the refresh token's lifetime instead of only clearing localStorage.
+    // The promise resolves after the revoke call completes (or fails) so the
+    // caller clears local data and redirects only after the server call has
+    // been attempted. A transient revoke error must not keep the user signed in
+    // locally, so we always resolve.
+    cognitoUser.signOut(() => {
+      resolve();
+    });
   });
 };
 
