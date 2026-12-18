@@ -34,6 +34,30 @@ _URL_RE = re.compile(
     rf"|(?<![@\w.\-/])[a-z0-9\-]+(?:\.[a-z0-9\-]+)*\.{_TLDS}/[^\s<>()\[\]]*)",
     re.IGNORECASE,
 )
+# Schemes we allow a markdown link or image destination to use. Anything
+# else, and any protocol-relative `//host/...` destination, is treated as an
+# untrusted URL the writer invented: markdown images are reduced to their
+# alt text and markdown links to their label text, so a prompt-injected
+# image beacon cannot reach the browser or be persisted to chat history.
+_SAFE_LINK_SCHEMES = ("http", "https", "doc", "mailto", "tel", "about")
+_SCHEME_RE = re.compile(r"^(?P<scheme>[a-z][a-z0-9+.\-]*):", re.IGNORECASE)
+# Markdown image or link whose destination is protocol-relative (`//host`)
+# or uses a disallowed scheme. `[^\]]*` keeps the label empty-safe and the
+# `(?<!\\)` guards against an escaped `[` opening a false match.
+_UNSAFE_MD_LINK_RE = re.compile(
+    r"(?<!\\)(?P<bang>!?)\[(?P<label>[^\]]*)\]\((?P<target>\s*(?://|[a-z][a-z0-9+.\-]*:)[^)\s]*)\s*\)",
+    re.IGNORECASE,
+)
+# Reference-style link definitions (`[id]: dest ...`). We rewrite only the
+# destination so the definition itself remains syntactically valid markdown
+# and later uses of `[id]` render as plain text.
+_REF_DEF_RE = re.compile(
+    r"(?m)^(?P<indent>[ ]{0,3})\[(?P<id>[^\]\n]+)\]:[ \t]+(?P<dest><[^>\n]*>|\S+)(?P<rest>[^\n]*)$"
+)
+# Raw `<img>` tags in markdown would be rendered as HTML if the frontend
+# ever enables rehype-raw. Escape the leading `<` so they can only ever be
+# displayed as literal text.
+_RAW_IMG_RE = re.compile(r"<(?=\s*img\b)", re.IGNORECASE)
 _TRAILING_PUNCT = ".,;:!?*'\""
 
 _EMAIL_RE = re.compile(r"\b[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+\b")
@@ -97,8 +121,59 @@ def guard_external_urls(answer: str, grounding_text: str) -> tuple[str, dict]:
         changes.append({"from": url, "to": host})
         return host + tail
 
-    guarded = _URL_RE.sub(_fix, answer)
+    guarded = _strip_unsafe_markdown(answer, changes)
+    guarded = _URL_RE.sub(_fix, guarded)
     return guarded, {"reduced": len(changes), "changes": changes}
+
+
+def _is_unsafe_target(target: str) -> bool:
+    """True when a markdown destination is protocol-relative or non-allowlisted."""
+    t = target.strip()
+    # Strip the optional `<...>` destination wrapper markdown allows.
+    if t.startswith("<") and t.endswith(">") and len(t) >= 2:
+        t = t[1:-1].strip()
+    if t.startswith("//"):
+        return True
+    m = _SCHEME_RE.match(t)
+    if m is None:
+        # No scheme: a relative or fragment target. These cannot carry data
+        # off-site, and the frontend will not auto-load them as images.
+        return False
+    return m.group("scheme").lower() not in _SAFE_LINK_SCHEMES
+
+
+def _strip_unsafe_markdown(text: str, changes: list[dict]) -> str:
+    """Neutralise markdown links/images and reference defs with unsafe destinations.
+
+    * Unsafe image ``![alt](dest)`` becomes ``alt`` (drops the autoload).
+    * Unsafe link ``[text](dest)`` becomes ``text`` (drops the hyperlink).
+    * Unsafe reference definition ``[id]: dest`` has its destination
+      replaced with ``about:blank`` so a later ``[id]`` reference renders
+      as plain text.
+    * Raw ``<img ...>`` tags have their leading ``<`` escaped so they can
+      never be interpreted as HTML.
+    """
+
+    def _link(m: re.Match) -> str:
+        target = m.group("target")
+        if not _is_unsafe_target(target):
+            return m.group(0)
+        label = m.group("label")
+        changes.append({"from": target.strip(), "to": label})
+        return label
+
+    out = _UNSAFE_MD_LINK_RE.sub(_link, text)
+
+    def _refdef(m: re.Match) -> str:
+        dest = m.group("dest")
+        if not _is_unsafe_target(dest):
+            return m.group(0)
+        changes.append({"from": dest.strip(), "to": "about:blank"})
+        return f"{m.group('indent')}[{m.group('id')}]: about:blank{m.group('rest')}"
+
+    out = _REF_DEF_RE.sub(_refdef, out)
+    out = _RAW_IMG_RE.sub("&lt;", out)
+    return out
 
 
 def ungrounded_contacts(answer: str, grounding_text: str) -> list[str]:

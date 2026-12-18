@@ -263,6 +263,21 @@ class NeptuneClient:
         )
         return results[0] if results else None
 
+    # Fixed allowlist of relationship type names that may be interpolated into
+    # the openCypher relationship pattern in get_neighbors. edge_types arrives
+    # from LLM tool input, so any value outside this set is dropped to prevent
+    # Cypher injection via the `:TYPE1|TYPE2` splice.
+    _ALLOWED_EDGE_TYPES: frozenset[str] = frozenset(
+        {
+            "CITES",
+            "PART_OF",
+            "BELONGS_TO",
+            "DERIVED_FROM",
+            "EXTRACTED_FROM",
+            "DEFINED_BY",
+        }
+    )
+
     def get_neighbors(
         self,
         node_id: str,
@@ -271,8 +286,23 @@ class NeptuneClient:
         limit: int = 50,
     ) -> list[dict]:
         """Get neighboring nodes via specified edge types."""
+        # Drop anything that is not a known relationship type name. The value
+        # is spliced into the Cypher relationship pattern below, so only the
+        # fixed allowlist above may reach it.
+        safe_edge_types: list[str] = []
         if edge_types:
-            type_filter = "|".join(edge_types)
+            seen: set[str] = set()
+            for value in edge_types:
+                if (
+                    isinstance(value, str)
+                    and value in self._ALLOWED_EDGE_TYPES
+                    and value not in seen
+                ):
+                    safe_edge_types.append(value)
+                    seen.add(value)
+
+        if safe_edge_types:
+            type_filter = "|".join(safe_edge_types)
             if direction == "outgoing":
                 pattern = f"MATCH (d {{id: $id}})-[r:{type_filter}]->(n)"
             elif direction == "incoming":

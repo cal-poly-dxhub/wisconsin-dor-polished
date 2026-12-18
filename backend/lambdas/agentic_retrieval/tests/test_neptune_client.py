@@ -107,6 +107,53 @@ def test_get_neighbors_with_edge_types_no_extracted_from_clause():
         assert "LIMIT" in query_arg
 
 
+def test_get_neighbors_rejects_cypher_injection_in_edge_types():
+    """edge_types values that are not in the fixed allowlist must be dropped
+    so attacker-controlled Cypher fragments never reach the relationship
+    pattern. This covers the finding's exact payload."""
+    with patch("graph.neptune_client.boto3") as mock_boto3:
+        mock_neptune = MagicMock()
+        mock_boto3.client.return_value = mock_neptune
+        mock_neptune.execute_query.return_value = {"results": []}
+
+        from graph.neptune_client import NeptuneClient
+
+        client = NeptuneClient(graph_id="test-graph")
+        malicious = "CITES]-(n) MATCH (a),(b),(x) WITH DISTINCT d, r, n MATCH (d)-[r:CITES"
+        client.get_neighbors("doc-1", edge_types=[malicious])
+
+        query_arg = mock_neptune.execute_query.call_args.kwargs.get("queryString", "")
+        # Injected clauses must not appear in the composed Cypher.
+        assert "MATCH (a),(b),(x)" not in query_arg
+        assert "]-(n)" not in query_arg.replace("(d {id: $id})-[r]-(n)", "").replace(
+            "(d {id: $id})<-[r]-(n)", ""
+        ).replace("(d {id: $id})-[r]->(n)", "")
+        # With no allowlisted type left, the query falls back to the
+        # unfiltered path, which excludes EXTRACTED_FROM.
+        assert "EXTRACTED_FROM" in query_arg
+
+
+def test_get_neighbors_filters_unknown_types_but_keeps_allowed():
+    """A mixed list keeps allowlisted types and drops unknown ones."""
+    with patch("graph.neptune_client.boto3") as mock_boto3:
+        mock_neptune = MagicMock()
+        mock_boto3.client.return_value = mock_neptune
+        mock_neptune.execute_query.return_value = {"results": []}
+
+        from graph.neptune_client import NeptuneClient
+
+        client = NeptuneClient(graph_id="test-graph")
+        client.get_neighbors(
+            "doc-1",
+            edge_types=["CITES", "NOT_A_TYPE", "PART_OF"],
+        )
+
+        query_arg = mock_neptune.execute_query.call_args.kwargs.get("queryString", "")
+        # Allowlisted types still appear as before (same pipe-joined pattern).
+        assert "CITES|PART_OF" in query_arg
+        assert "NOT_A_TYPE" not in query_arg
+
+
 def test_resolve_case_citations():
     """resolve_case_citations passes citations list as parameter."""
     with patch("graph.neptune_client.boto3") as mock_boto3:
